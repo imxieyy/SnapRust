@@ -1,0 +1,494 @@
+//! Optional offscreen checks. Only synthetic pixels reach these windows.
+//! No status item, global shortcuts, screen capture or clipboard operations.
+use crate::{
+    capture::Capture,
+    events::{self, Command, EditorReply, Event, Recognition, Shortcut},
+    selection,
+    ui::editor::{Editor, StartMode},
+    ui::home,
+};
+use gpui::{
+    ActivationPolicy, AnyWindowHandle, App, AppContext, AsyncApp, Bounds, KeyDownEvent, Keystroke,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Render, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, point, px, size,
+};
+
+fn render<T: Render + 'static>(handle: WindowHandle<T>, cx: &mut AsyncApp, name: &str) {
+    handle
+        .update(cx, |_, window, _| {
+            let frame = window.render_to_image().expect("offscreen GPU rendering");
+            assert!(frame.width() > 100 && frame.height() >= 38);
+            let target = std::env::var_os("CARGO_TARGET_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| "target".into());
+            std::fs::create_dir_all(&target).unwrap();
+            frame.save(target.join(format!("{name}.png"))).unwrap();
+            window.remove_window();
+        })
+        .unwrap();
+}
+
+pub fn run(cx: &mut App) {
+    cx.set_activation_policy(ActivationPolicy::Accessory);
+    cx.spawn(async move |cx| {
+        let events = events::channel();
+        exercise_launcher(cx, &events).await;
+        exercise_editor(cx).await;
+        exercise_modes(cx, &events).await;
+        exercise_region(cx, &events).await;
+        println!(
+            "All 14 launcher actions, 10 editor modes, region capture, toolbar, inline text, OCR, QR and redaction checks passed."
+        );
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+// A picker result contains only the ticket, with its original position in
+// the larger display. Reuse the known OCR result to catch a double offset.
+async fn exercise_region(cx: &mut AsyncApp, events: &async_channel::Receiver<Event>) {
+    let mut shot = Capture::practice(0, [1120., 700.]);
+    let crop = shot.windows[0];
+    shot.image =
+        crate::frame::FrozenFrame::from(shot.image.region(crop)).with_origin([crop[0], crop[1]]);
+    let editor = cx
+        .open_window(options_for(1120., 700.), move |window, cx| {
+            cx.new(|cx| Editor::new(shot, 101, StartMode::Full, window, cx))
+        })
+        .await
+        .unwrap();
+    editor
+        .update(cx, |view, window, cx| {
+            view.check_region(crop, window, cx);
+            view.select_all_text(window, cx);
+        })
+        .unwrap();
+    verify_vision(events, StartMode::Ocr).await;
+    editor
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+}
+
+fn options_for(width: f32, height: f32) -> WindowOptions {
+    WindowOptions {
+        show: false,
+        focus: false,
+        is_resizable: false,
+        titlebar: None,
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            point(px(0.), px(0.)),
+            size(px(width), px(height)),
+        ))),
+        ..Default::default()
+    }
+}
+
+async fn exercise_launcher(cx: &mut AsyncApp, events: &async_channel::Receiver<Event>) {
+    for (name, shortcut) in [
+        ("welcome", Shortcut::Shared),
+        ("fallback", Shortcut::Fallback),
+    ] {
+        let home = cx
+            .open_window(options_for(home::WIDTH, home::HEIGHT), move |window, cx| {
+                cx.new(|cx| home::Home::sample(window, cx, shortcut))
+            })
+            .await
+            .unwrap();
+        if shortcut == Shortcut::Shared {
+            verify_home(home, cx, events);
+        }
+        render(home, cx, name);
+    }
+}
+
+async fn exercise_editor(cx: &mut AsyncApp) {
+    for (name, selected) in [("hover", false), ("editing", true)] {
+        let shot = Capture::practice(0, [1120., 700.]);
+        let handle = cx
+            .open_window(options_for(1120., 700.), move |window, cx| {
+                cx.new(|cx| {
+                    let mut view = Editor::new(shot, 1, StartMode::Select, window, cx);
+                    view.sample(selected);
+                    view
+                })
+            })
+            .await
+            .unwrap();
+        render(handle, cx, name);
+    }
+    let mut opts = options_for(1120., 700.);
+    opts.kind = WindowKind::PopUp;
+    let test = cx
+        .open_window(opts, |window, cx| {
+            cx.new(|cx| {
+                Editor::new(
+                    Capture::practice(0, [1120., 700.]),
+                    1,
+                    StartMode::Select,
+                    window,
+                    cx,
+                )
+            })
+        })
+        .await
+        .unwrap();
+    exercise_tools(test, cx);
+    render(test, cx, "extra");
+}
+
+async fn exercise_modes(cx: &mut AsyncApp, events: &async_channel::Receiver<Event>) {
+    for mode in [
+        StartMode::Select,
+        StartMode::Full,
+        StartMode::Pin,
+        StartMode::Copy,
+        StartMode::Save,
+        StartMode::Color,
+        StartMode::Ocr,
+        StartMode::AnnotateText,
+        StartMode::Qr,
+        StartMode::Redact,
+    ] {
+        let editor = cx
+            .open_window(options_for(1120., 700.), move |window, cx| {
+                cx.new(|cx| {
+                    let view =
+                        Editor::new(Capture::practice(0, [1120., 700.]), 101, mode, window, cx);
+                    view.check_start(mode);
+                    view
+                })
+            })
+            .await
+            .unwrap();
+        // A stale Vision error cannot write into the new session.
+        if mode == StartMode::Select {
+            editor
+                .update(cx, |view, window, cx| {
+                    view.receive(
+                        100,
+                        EditorReply::Recognition(Err("stale".into())),
+                        window,
+                        cx,
+                    );
+                    view.check_start(mode);
+                })
+                .unwrap();
+        }
+        if mode == StartMode::AnnotateText {
+            click(editor.into(), cx, 410., 305.);
+            editor
+                .update(cx, |v, _, _| v.check_annotation_tool())
+                .unwrap();
+            exercise_inline_text(editor, cx, events).await;
+        }
+        if matches!(mode, StartMode::Ocr | StartMode::Qr | StartMode::Redact) {
+            click(editor.into(), cx, 410., 305.);
+            if mode == StartMode::Ocr {
+                editor.update(cx, |v, _, _| v.check_reading()).unwrap();
+                let Event::Editor {
+                    session,
+                    reply: EditorReply::Recognition(Ok(Recognition::Layout(boxes))),
+                } = events.recv().await.unwrap()
+                else {
+                    panic!("clicking OCR should only locate text");
+                };
+                assert!(!boxes.is_empty());
+                editor
+                    .update(cx, |v, window, cx| {
+                        v.receive(
+                            session,
+                            EditorReply::Recognition(Ok(Recognition::Layout(boxes))),
+                            window,
+                            cx,
+                        );
+                        v.check_reading();
+                    })
+                    .unwrap();
+                // Drag through the first station only. The opposite station
+                // and remaining ticket data must not enter the transcript.
+                dispatch(editor.into(), cx, down(270., 333.));
+                dispatch(editor.into(), cx, up(332., 333.));
+                editor.update(cx, |v, _, _| v.check_highlights()).unwrap();
+                let Event::Editor {
+                    session: selected,
+                    reply: EditorReply::Recognition(Ok(Recognition::Text(text))),
+                } = events.recv().await.unwrap()
+                else {
+                    panic!("the station selection should produce text");
+                };
+                assert!(
+                    text.contains("青岛") && !text.contains("威海") && !text.contains("COASTAL")
+                );
+                editor
+                    .update(cx, |v, window, cx| {
+                        v.receive(
+                            selected,
+                            EditorReply::Recognition(Ok(Recognition::Text(text))),
+                            window,
+                            cx,
+                        );
+                        v.check_reading();
+                        v.select_all_text(window, cx);
+                    })
+                    .unwrap();
+            }
+            editor
+                .update(cx, |v, _, _| v.check_recognizing([384, 180, 1152, 720]))
+                .unwrap();
+            let result = verify_vision(events, mode).await;
+            if mode == StartMode::Ocr {
+                editor
+                    .update(cx, |v, window, cx| {
+                        v.receive(101, EditorReply::Recognition(Ok(result)), window, cx)
+                    })
+                    .unwrap();
+                finish_hidden_dialog(editor, cx, events).await;
+                editor
+                    .update(cx, |v, window, cx| v.check_cached_text(window, cx))
+                    .unwrap();
+                finish_hidden_dialog(editor, cx, events).await;
+                editor
+                    .update(cx, |v, window, cx| {
+                        v.check_cache_cleared(window, cx);
+                        v.cancel_reading_before_layout(window, cx);
+                    })
+                    .unwrap();
+                // Closing the reader must leave the editor available, even
+                // when the outstanding layout arrives after cancellation.
+                let Event::Editor { session, reply } = events.recv().await.unwrap() else {
+                    panic!("expected the cancelled layout callback");
+                };
+                assert!(matches!(
+                    reply,
+                    EditorReply::Recognition(Ok(Recognition::Layout(_)))
+                ));
+                editor
+                    .update(cx, |v, window, cx| {
+                        v.receive(session, reply, window, cx);
+                        v.check_reading_cancelled();
+                    })
+                    .unwrap();
+            }
+        }
+        editor
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+    }
+}
+
+async fn exercise_inline_text(
+    editor: WindowHandle<Editor>,
+    cx: &mut AsyncApp,
+    events: &async_channel::Receiver<Event>,
+) {
+    use crate::events::DialogResult;
+
+    click(editor.into(), cx, 410., 305.);
+    editor.update(cx, |v, _, _| v.check_text_input()).unwrap();
+    click(editor.into(), cx, 580., 340.);
+    let Event::Editor {
+        session: 101,
+        reply: EditorReply::Dialog(DialogResult::Annotation(empty)),
+    } = events.recv().await.unwrap()
+    else {
+        panic!("expected confirmation from the inline text view");
+    };
+    assert!(empty.is_empty());
+    editor
+        .update(cx, |v, window, cx| {
+            v.receive(
+                101,
+                EditorReply::Dialog(DialogResult::Annotation(empty)),
+                window,
+                cx,
+            );
+            v.check_annotation_tool();
+            v.cache_before_text();
+        })
+        .unwrap();
+
+    click(editor.into(), cx, 410., 305.);
+    // Deliver the keystroke to GPUI as well, to check it cannot open a Pin.
+    dispatch(
+        editor.into(),
+        cx,
+        PlatformInput::KeyDown(KeyDownEvent {
+            keystroke: Keystroke::parse("p").unwrap(),
+            is_held: false,
+            prefer_character_input: true,
+        }),
+    );
+    editor
+        .update(cx, |v, window, _| {
+            v.check_text_input();
+            crate::platform::type_sample(window);
+        })
+        .unwrap();
+    click(editor.into(), cx, 367., 554.);
+    let Event::Editor {
+        session: 101,
+        reply: EditorReply::Dialog(reply @ DialogResult::Annotation(_)),
+    } = events.recv().await.unwrap()
+    else {
+        panic!("expected confirmation before switching tools");
+    };
+    editor
+        .update(cx, |v, window, cx| {
+            v.receive(101, EditorReply::Dialog(reply), window, cx);
+            v.check_text_commit(window, cx);
+        })
+        .unwrap();
+}
+
+// Hit-test the actual GPUI controls. Synthetic clicks stay in the test app.
+fn dispatch(handle: AnyWindowHandle, cx: &mut AsyncApp, event: PlatformInput) {
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_event(event, cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+}
+
+fn down(x: f32, y: f32) -> PlatformInput {
+    PlatformInput::MouseDown(MouseDownEvent {
+        position: point(px(x), px(y)),
+        button: MouseButton::Left,
+        click_count: 1,
+        ..Default::default()
+    })
+}
+
+fn up(x: f32, y: f32) -> PlatformInput {
+    PlatformInput::MouseUp(MouseUpEvent {
+        position: point(px(x), px(y)),
+        button: MouseButton::Left,
+        click_count: 1,
+        ..Default::default()
+    })
+}
+
+fn click(handle: AnyWindowHandle, cx: &mut AsyncApp, x: f32, y: f32) {
+    dispatch(handle, cx, down(x, y));
+    dispatch(handle, cx, up(x, y));
+}
+
+fn verify_home(
+    handle: WindowHandle<home::Home>,
+    cx: &mut AsyncApp,
+    events: &async_channel::Receiver<Event>,
+) {
+    use StartMode::*;
+    // Consume requests here rather than starting a real capture or opening the pasteboard.
+    for (x, expected) in [
+        (43., Command::Capture(Select)),
+        (79., Command::Capture(Ocr)),
+        (115., Command::Capture(AnnotateText)),
+        (151., Command::Capture(Pin)),
+        (187., Command::Capture(Save)),
+        (223., Command::Capture(Copy)),
+        (264., Command::Capture(Full)),
+        (300., Command::Capture(Color)),
+        (336., Command::Capture(Qr)),
+        (372., Command::Capture(Redact)),
+        (413., Command::PinClipboard),
+        (449., Command::TogglePins),
+        (485., Command::History),
+        (521., Command::Settings),
+    ] {
+        let y = home::HEIGHT / 2.;
+        click(handle.into(), cx, x, y);
+        let Ok(Event::Command(action)) = events.try_recv() else {
+            panic!("no home action for {expected:?} at {x},{y}");
+        };
+        assert_eq!(action, expected);
+    }
+    dispatch(
+        handle.into(),
+        cx,
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(px(3.), px(3.)),
+            ..Default::default()
+        }),
+    );
+}
+
+fn exercise_tools(handle: WindowHandle<Editor>, cx: &mut AsyncApp) {
+    let mut input = |event| dispatch(handle.into(), cx, event);
+    let key = |s| {
+        PlatformInput::KeyDown(KeyDownEvent {
+            keystroke: Keystroke::parse(s).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        })
+    };
+    // A single click over the sample ticket snaps to its bounds.
+    input(down(410., 305.));
+    input(up(410., 305.));
+    // Second toolbar button = rectangle. Must not start a second selection.
+    input(down(367., 554.));
+    input(up(367., 554.));
+    input(down(259., 374.));
+    input(PlatformInput::MouseMove(MouseMoveEvent {
+        position: point(px(336.), px(401.)),
+        pressed_button: Some(MouseButton::Left),
+        ..Default::default()
+    }));
+    input(up(366., 417.));
+    input(key("cmd-z"));
+    input(key("cmd-shift-z"));
+    input(down(463., 554.));
+    input(up(463., 554.));
+    handle
+        .update(cx, |view, _, _| view.check_interaction())
+        .unwrap();
+}
+
+// Validate the complete native Vision -> C callback -> Rust channel path.
+async fn verify_vision(
+    events: &async_channel::Receiver<Event>,
+    expected: StartMode,
+) -> Recognition {
+    let Event::Editor {
+        session: 101,
+        reply: EditorReply::Recognition(Ok(result)),
+    } = events.recv().await.unwrap()
+    else {
+        panic!("expected a successful Vision callback for session 101");
+    };
+    match (expected, &result) {
+        (StartMode::Ocr, Recognition::Text(text)) => assert!(
+            text.contains("青岛") && text.contains("威海") && text.contains("COASTAL EXPRESS")
+        ),
+        (StartMode::Qr, Recognition::Qr(text)) => assert_eq!(text, "SNAPRUST DEMO D2637 03-08A"),
+        (StartMode::Redact, Recognition::Sensitive(boxes)) => assert!(
+            boxes
+                .iter()
+                .any(|rect| selection::contains(*rect, [540, 630]))
+        ),
+        _ => panic!("Vision returned a different result type than requested"),
+    }
+    result
+}
+
+// AppKit cancels sheets attached to hidden windows. The same callback should
+// arrive for an initial result and its session-local cached repeat.
+async fn finish_hidden_dialog(
+    editor: WindowHandle<Editor>,
+    cx: &mut AsyncApp,
+    events: &async_channel::Receiver<Event>,
+) {
+    let Event::Editor {
+        session: 101,
+        reply: EditorReply::Dialog(result),
+    } = events.recv().await.unwrap()
+    else {
+        panic!("unexpected hidden sheet result")
+    };
+    assert_eq!(result, crate::events::DialogResult::Cancelled);
+    editor
+        .update(cx, |v, window, cx| {
+            v.receive(101, EditorReply::Dialog(result), window, cx)
+        })
+        .unwrap();
+}

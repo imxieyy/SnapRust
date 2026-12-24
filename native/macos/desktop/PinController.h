@@ -1,0 +1,24 @@
+#pragma once
+#import <AppKit/AppKit.h>
+
+// The image retains the provider for its lifetime. Caller releases the image.
+CGImageRef SRCreatePinImage(CGDataProviderRef provider, uint32_t width, uint32_t height) CF_RETURNS_RETAINED;
+
+// Owns the floating windows and their focus handoff on the main thread.
+@interface SRPinController : NSObject
+@property (nonatomic, copy) void (^onChange)(NSUInteger count, BOOL hidden);
+
+- (void)observeScreens;
+- (void)invalidate;
+- (void)pinClipboard;
+- (BOOL)showImage:(CGImageRef)image frame:(NSRect)frame closing:(NSWindow *)source;
+- (void)toggleVisibility;
+- (void)closeAll;
+- (void)dismissToast;
+
+// The view retains the original image, the controller retains the window.
+- (void)trackPin:(NSWindow *)panel closing:(NSWindow *)source;
+- (void)focusPin:(NSWindow *)panel;
+- (void)closePanel:(NSWindow *)panel;
+- (void)exportImage:(CGImageRef)image toURL:(NSURL *)destination;
+@end

@@ -1,0 +1,239 @@
+// Real AppKit responders with a hidden panel, synthetic rectangles and local events.
+// Neither the window server's contents nor the system input queue are inspected.
+#import "../native/macos/OCRSelection.h"
+#import <Carbon/Carbon.h>
+#include <assert.h>
+
+@interface SRSelectionPanel : NSPanel
+- (instancetype)initWithFrame:(NSRect)frame;
+- (void)beginWithWindows:(NSArray<NSValue *> *)windows completion:(void (^)(CGRect))completion;
+@end
+
+@interface HiddenPanel : SRSelectionPanel
+@property BOOL shown;
+@property NSUInteger closes;
+@end
+
+@implementation HiddenPanel
+- (void)makeKeyAndOrderFront:(id)sender { self.shown = YES; }
+- (BOOL)isVisible { return self.shown; }
+- (BOOL)isKeyWindow { return self.shown; }
+- (void)orderOut:(id)sender { self.shown = NO; }
+- (void)close {
+    assert(!self.shown);
+    self.closes++;
+    [super close];
+}
+- (NSPoint)mouseLocationOutsideOfEventStream { return NSMakePoint(70, 65); }
+@end
+
+static CGRect front(void) { return CGRectMake(60, 40, 100, 60); }
+static CGRect back(void) { return CGRectMake(-20, 10, 120, 150); }
+static CGRect result;
+static NSUInteger callbacks;
+
+static HiddenPanel *start(void) {
+    HiddenPanel *panel = [[HiddenPanel alloc] initWithFrame:NSMakeRect(-4096, -3072, 200, 120)];
+    __weak HiddenPanel *weakPanel = panel;
+    callbacks = 0;
+    result = CGRectNull;
+    [panel beginWithWindows:@[[NSValue valueWithRect:front()], [NSValue valueWithRect:back()]]
+                 completion:^(CGRect region) {
+        assert(!weakPanel.visible && weakPanel.closes == 1);
+        callbacks++;
+        result = region;
+    }];
+    assert(panel.shown && panel.firstResponder == panel.contentView);
+    assert(panel.contentView.flipped && !panel.opaque && panel.canBecomeKeyWindow);
+    assert(panel.styleMask & NSWindowStyleMaskNonactivatingPanel);
+    assert(panel.level == NSPopUpMenuWindowLevel && !panel.hasShadow);
+    return panel;
+}
+
+static void mouse(HiddenPanel *panel, NSEventType type, CGFloat x, CGFloat y) {
+    NSEvent *event = [NSEvent mouseEventWithType:type location:NSMakePoint(x, 120 - y)
+        modifierFlags:0 timestamp:1 windowNumber:panel.windowNumber context:nil
+        eventNumber:0 clickCount:1 pressure:1];
+    NSView *view = panel.contentView;
+    switch (type) {
+        case NSEventTypeMouseMoved: [view mouseMoved:event]; break;
+        case NSEventTypeLeftMouseDown: [view mouseDown:event]; break;
+        case NSEventTypeLeftMouseDragged: [view mouseDragged:event]; break;
+        case NSEventTypeLeftMouseUp: [view mouseUp:event]; break;
+        case NSEventTypeRightMouseDown: [view rightMouseDown:event]; break;
+        default: abort();
+    }
+}
+
+static void key(HiddenPanel *panel, unsigned short code, NSString *text, NSEventModifierFlags flags) {
+    NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+        modifierFlags:flags timestamp:1 windowNumber:panel.windowNumber context:nil
+        characters:text charactersIgnoringModifiers:text isARepeat:NO keyCode:code];
+    if (flags) assert([panel performKeyEquivalent:event]);
+    else [panel sendEvent:event];
+}
+
+static void check(CGRect expected) {
+    assert(callbacks == 1);
+    assert(CGRectIsNull(expected) ? CGRectIsNull(result) : CGRectEqualToRect(expected, result));
+}
+
+static void checkLabel(HiddenPanel *panel, CGRect region) {
+    for (NSView *part in panel.contentView.subviews) {
+        if (![part isKindOfClass:NSTextField.class]) continue;
+        assert(part.hidden == CGRectIsEmpty(region));
+        if (part.hidden) return;
+        CGRect pixels = NSIntegralRect([panel.contentView convertRectToBacking:region]);
+        NSString *size = [NSString stringWithFormat:@"%.0f × %.0f", NSWidth(pixels), NSHeight(pixels)];
+        assert([[(NSTextField *)part stringValue] isEqual:size]);
+        assert(NSContainsRect(panel.contentView.bounds, part.frame));
+        return;
+    }
+    abort();
+}
+
+static void dragAndClip(void) {
+    HiddenPanel *panel = start();
+    mouse(panel, NSEventTypeLeftMouseDown, 198.5, 111);
+    mouse(panel, NSEventTypeLeftMouseDragged, 14, 10);
+    assert(!callbacks);
+    checkLabel(panel, CGRectMake(14, 10, 184.5, 101));
+    mouse(panel, NSEventTypeLeftMouseUp, -5, -20);
+    check(CGRectMake(0, 0, 198.5, 111));
+    mouse(panel, NSEventTypeLeftMouseUp, 3, 8);
+    SRCancelSelection();
+    check(CGRectMake(0, 0, 198.5, 111));
+
+    panel = start();
+    mouse(panel, NSEventTypeLeftMouseDown, 8, 46);
+    mouse(panel, NSEventTypeLeftMouseUp, 500, 430);
+    check(CGRectMake(8, 46, 192, 74));
+}
+
+static void selectWindow(void) {
+    HiddenPanel *panel = start();
+    key(panel, kVK_Return, @"\r", 0);
+    check(front()); // Initial pointer is inside both windows.
+
+    panel = start();
+    mouse(panel, NSEventTypeMouseMoved, 5, 115);
+    key(panel, kVK_ANSI_KeypadEnter, @"\r", 0);
+    check(CGRectMake(0, 10, 100, 110));
+
+    panel = start();
+    mouse(panel, NSEventTypeLeftMouseDown, 70, 80);
+    mouse(panel, NSEventTypeLeftMouseUp, 70, 80);
+    check(front());
+
+    panel = start();
+    mouse(panel, NSEventTypeLeftMouseDown, 180, 10);
+    mouse(panel, NSEventTypeLeftMouseUp, 180, 10);
+    checkLabel(panel, CGRectNull);
+    key(panel, kVK_Return, @"\r", 0);
+    assert(!callbacks && panel.shown);
+    mouse(panel, NSEventTypeLeftMouseDown, 40, 45);
+    mouse(panel, NSEventTypeLeftMouseUp, 80, 45);
+    assert(!callbacks && panel.shown);
+    key(panel, kVK_ANSI_A, @"a", NSEventModifierFlagCommand);
+    check(CGRectMake(0, 0, 200, 120));
+}
+
+static void cancelAndRestart(void) {
+    HiddenPanel *stale = start();
+    mouse(stale, NSEventTypeLeftMouseDown, 10, 40);
+    key(stale, kVK_Escape, @"\x1b", 0);
+    check(CGRectNull);
+
+    HiddenPanel *second = start();
+    mouse(stale, NSEventTypeLeftMouseUp, 100, 110);
+    mouse(stale, NSEventTypeRightMouseDown, 1, 1);
+    assert(!callbacks && second.shown);
+    __block NSUInteger rejected = 0;
+    HiddenPanel *duplicate = [[HiddenPanel alloc] initWithFrame:NSMakeRect(-4096, -3072, 200, 120)];
+    [duplicate beginWithWindows:@[] completion:^(CGRect region) {
+        assert(CGRectIsNull(region));
+        ++rejected;
+    }];
+    assert(rejected == 1 && !duplicate.shown && !callbacks);
+    mouse(second, NSEventTypeRightMouseDown, 0, 0);
+    check(CGRectNull);
+
+    HiddenPanel *third = start();
+    [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidChangeScreenParametersNotification
+                                                       object:NSApp];
+    check(CGRectNull);
+    assert(!third.shown);
+    HiddenPanel *fourth = start();
+    SRCancelSelection();
+    SRCancelSelection();
+    check(CGRectNull);
+    assert(!fourth.shown);
+
+    HiddenPanel *fifth = start();
+    [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResignKeyNotification
+                                                       object:fifth];
+    check(CGRectNull);
+}
+
+static void measuredRegions(void) {
+    assert(!SRConfirmMeasuredRegion(false));
+    HiddenPanel *panel = start();
+    panel.shown = NO;
+    assert(!SRConfirmMeasuredRegion(false) && !callbacks);
+    panel.shown = YES;
+    assert(SRConfirmMeasuredRegion(false));
+    check(CGRectMake(40, 24, 120, 72));
+    assert(!SRConfirmMeasuredRegion(true));
+    panel = start();
+    assert(SRConfirmMeasuredRegion(true));
+    check(CGRectMake(0, 0, 200, 120));
+    assert(!panel.shown);
+}
+
+static void releaseAfterCancellation(void) {
+    __weak HiddenPanel *weakPanel;
+    @autoreleasepool {
+        HiddenPanel *closing = start();
+        weakPanel = closing;
+        SRCancelSelection();
+        check(CGRectNull);
+    }
+    assert(!weakPanel);
+}
+
+// The display-only diagnostic must never forward a region to screen capture,
+// even if a real user tries to confirm while the panel is still open.
+static void probeCancelsEverySelection(void) {
+    assert(!SRIsMeasuringPickerOnly());
+    __block unsigned interrupted = 0;
+    SRMeasurePickerOnly(^(NSTimeInterval time) {
+        assert(!time);
+        ++interrupted;
+    });
+    assert(SRIsMeasuringPickerOnly());
+    HiddenPanel *panel = start();
+    key(panel, kVK_ANSI_A, @"a", NSEventModifierFlagCommand);
+    check(CGRectNull);
+    panel = start();
+    mouse(panel, NSEventTypeLeftMouseDown, 8, 9);
+    mouse(panel, NSEventTypeLeftMouseUp, 120, 90);
+    check(CGRectNull);
+    panel = start();
+    key(panel, kVK_Escape, @"\x1b", 0);
+    check(CGRectNull);
+    assert(interrupted == 3);
+}
+
+int main(void) {
+    @autoreleasepool {
+        [[NSApplication sharedApplication] setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        dragAndClip();
+        selectWindow();
+        cancelAndRestart();
+        measuredRegions();
+        releaseAfterCancellation();
+        probeCancelsEverySelection();
+        puts("PASS: live screenshot and OCR picker, reverse drag, clipping, windows, blank, full screen and cancellation");
+    }
+    return 0;
+}

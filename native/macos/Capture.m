@@ -1,0 +1,451 @@
+#import "SnapRust.h"
+#import "ImageBuffers.h"
+#import "OCRSelection.h"
+#import "Vision.h"
+#import <AppKit/AppKit.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+#include <unistd.h>
+#import <IOSurface/IOSurface.h>
+#include <string.h>
+
+static NSString *const permissionHelp =
+    @"请在“系统设置 → 隐私与安全性 → 屏幕与系统音频录制”中允许 SnapRust 录制屏幕。"
+     "授权后如仍无法截图，请重新启动 SnapRust。";
+
+static void captureFailed(NSString *reason) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        // A disconnected display can fail before a diagnostic panel exists.
+        // Never leave the unattended picker timing run waiting on a modal.
+        if (SRIsMeasuringPickerOnly()) {
+            fprintf(stderr, "picker_error=display_unavailable\n");
+            sr_capture_failed();
+            sr_command(SRMenuQuit);
+            return;
+        }
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"无法截图";
+        alert.informativeText = reason;
+        [alert addButtonWithTitle:@"知道了"];
+        [alert runModal];
+        sr_capture_failed();
+    });
+}
+
+// Only the main thread may request access, once per process after a user action.
+static BOOL screenCaptureAllowed(void) {
+    static BOOL requested = NO;
+    if (CGPreflightScreenCaptureAccess()) return YES;
+    if (requested) return NO;
+    BOOL allowed = CGRequestScreenCaptureAccess();
+    requested = YES;
+    return allowed;
+}
+
+// Hit-test in AppKit coordinates. Quartz screen and window bounds are top-down.
+static CGDirectDisplayID pointerDisplay(void) {
+    NSPoint pointer = NSEvent.mouseLocation;
+    for (NSScreen *screen in NSScreen.screens) {
+        if (NSMouseInRect(pointer, screen.frame, NO)) {
+            return [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+        }
+    }
+    return kCGNullDirectDisplay;
+}
+
+static CGRect selectableWindowFrame(NSDictionary *window, CGRect screen) {
+    const CGFloat minimumSide = 2;
+    NSInteger layer = [window[(__bridge NSString *)kCGWindowLayer] integerValue];
+    pid_t owner = [window[(__bridge NSString *)kCGWindowOwnerPID] intValue];
+    double alpha = [window[(__bridge NSString *)kCGWindowAlpha] doubleValue];
+    if (layer < 0 || layer > NSFloatingWindowLevel || owner == getpid() || alpha <= 0) {
+        return CGRectNull;
+    }
+    CFDictionaryRef bounds = (__bridge CFDictionaryRef)window[(__bridge NSString *)kCGWindowBounds];
+    CGRect frame;
+    if (!bounds || !CGRectMakeWithDictionaryRepresentation(bounds, &frame)) return CGRectNull;
+
+    CGRect clipped = CGRectIntersection(frame, screen);
+    if (clipped.size.width < minimumSide || clipped.size.height < minimumSide) return CGRectNull;
+    return CGRectOffset(clipped, -screen.origin.x, -screen.origin.y);
+}
+
+static NSArray<NSValue *> *windowRects(CGRect screen) {
+    // Preserve the front-to-back order returned by the window server.
+    CGWindowListOption options = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
+    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(options, kCGNullWindowID));
+    NSMutableArray<NSValue *> *rects = [NSMutableArray array];
+    for (NSDictionary *window in windows) {
+        CGRect rect = selectableWindowFrame(window, screen);
+        if (!CGRectIsEmpty(rect)) [rects addObject:[NSValue valueWithRect:rect]];
+    }
+    return rects;
+}
+
+static NSData *selectableWindows(CGRect screen) {
+    NSMutableData *rects = [NSMutableData data];
+    for (NSValue *value in windowRects(screen)) SRAppendRect(rects, value.rectValue);
+    return rects;
+}
+
+static SCDisplay *findDisplay(SCShareableContent *content, CGDirectDisplayID target) {
+    for (SCDisplay *display in content.displays) {
+        if (display.displayID == target) return display;
+    }
+    return nil;
+}
+
+static SCContentFilter *desktopFilter(SCShareableContent *content, SCDisplay *display) {
+    for (SCRunningApplication *app in content.applications) {
+        if (app.processID == getpid()) {
+            return [[SCContentFilter alloc] initWithDisplay:display
+                                      excludingApplications:@[app]
+                                           exceptingWindows:@[]];
+        }
+    }
+    // An unbundled build may not appear in the app list.
+    NSMutableArray<SCWindow *> *ownWindows = [NSMutableArray array];
+    for (SCWindow *window in content.windows) {
+        if (window.owningApplication.processID == getpid()) [ownWindows addObject:window];
+    }
+    return [[SCContentFilter alloc] initWithDisplay:display excludingWindows:ownWindows];
+}
+
+#pragma mark - Frozen BGRA pixels
+
+// Synchronous worker call. The image and destination buffer are borrowed only
+// until the context is released. Little-endian ARGB gives GPUI BGRA bytes.
+static bool drawFrame(const void *source, uint8_t *pixels, size_t stride) {
+    if (!source || !pixels) return false;
+    CGImageRef image = (CGImageRef)source;
+    size_t width = CGImageGetWidth(image);
+    size_t height = CGImageGetHeight(image);
+    if (!SRValidImageSize(width, height) || stride < width * SRPixelBytes) return false;
+
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!space) return false;
+    CGContextRef context = CGBitmapContextCreate(pixels, width, height, SRChannelBits,
+        stride, space, kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
+    CGColorSpaceRelease(space);
+    if (!context) return false;
+
+    // Preserve the opaque black backing, including any transparent source pixels.
+    CGRect bounds = CGRectMake(0, 0, width, height);
+    CGContextSetRGBFillColor(context, 0, 0, 0, 1);
+    CGContextFillRect(context, bounds);
+    CGContextDrawImage(context, bounds, image);
+    CGContextRelease(context);
+    return true;
+}
+
+bool sr_draw_capture_bgra(const void *source, uint8_t *pixels, size_t length) {
+    if (!source) return false;
+    size_t w = CGImageGetWidth((CGImageRef)source), h = CGImageGetHeight((CGImageRef)source);
+    return SRValidImageSize(w, h) && length == w * h * SRPixelBytes &&
+           drawFrame(source, pixels, w * SRPixelBytes);
+}
+
+static bool setSurfaceColorSpace(IOSurfaceRef surface) {
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CFPropertyListRef profile = space ? CGColorSpaceCopyPropertyList(space) : NULL;
+    if (space) CGColorSpaceRelease(space);
+    if (!profile) return false;
+    IOSurfaceSetValue(surface, kIOSurfaceColorSpace, profile);
+    CFRelease(profile);
+    return true;
+}
+
+void *sr_surface_create(const void *source, uint32_t width, uint32_t height,
+                        const uint8_t **data, size_t *stride) {
+    CGImageRef image = (CGImageRef)source;
+    if (!image || !data || !stride || !SRValidImageSize(width, height) ||
+        width != CGImageGetWidth(image) || height != CGImageGetHeight(image)) return NULL;
+    NSDictionary *properties = @{
+        (__bridge NSString *)kIOSurfaceWidth: @(width),
+        (__bridge NSString *)kIOSurfaceHeight: @(height),
+        (__bridge NSString *)kIOSurfaceBytesPerElement: @(SRPixelBytes),
+        (__bridge NSString *)kIOSurfacePixelFormat: @(kCVPixelFormatType_32BGRA)
+    };
+    IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef)properties);
+    if (!surface) return NULL;
+    if (!setSurfaceColorSpace(surface)) {
+        CFRelease(surface);
+        return NULL;
+    }
+
+    size_t surfaceStride = IOSurfaceGetBytesPerRow(surface);
+    size_t rowBytes = (size_t)width * SRPixelBytes;
+    if (surfaceStride < rowBytes || IOSurfaceGetAllocSize(surface) / height < surfaceStride ||
+        IOSurfaceLock(surface, 0, NULL) != KERN_SUCCESS) {
+        CFRelease(surface);
+        return NULL;
+    }
+    uint8_t *base = IOSurfaceGetBaseAddress(surface);
+    bool drawn = drawFrame(image, base, surfaceStride);
+    // Rust borrows stride * height bytes, including any row padding.
+    if (drawn && surfaceStride > rowBytes) {
+        for (size_t y = 0; y < height; y++) {
+            memset(base + y * surfaceStride + rowBytes, 0, surfaceStride - rowBytes);
+        }
+    }
+
+    // Always unlock after drawing. Rust holds only the read lock until release.
+    kern_return_t unlocked = IOSurfaceUnlock(surface, 0, NULL);
+    if (unlocked != KERN_SUCCESS || !drawn ||
+        IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL) != KERN_SUCCESS) {
+        CFRelease(surface);
+        return NULL;
+    }
+    *data = IOSurfaceGetBaseAddress(surface);
+    *stride = surfaceStride;
+    return surface;
+}
+
+void sr_surface_release(void *opaque) {
+    IOSurfaceRef surface = opaque;
+    IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+    CFRelease(surface);
+}
+
+#pragma mark - Single-frame capture
+
+typedef enum { FullDisplay, SelectedRegion, UpdatedRegion, TextRecognition } CaptureKind;
+
+typedef struct {
+    CGSize display;
+    CGRect crop;
+} PixelRegion;
+
+// Screen bounds use global points. The picker supplies display-local points,
+// while the editor already has an exact pixel rectangle for a resize or move.
+typedef struct {
+    CaptureKind kind;
+    uint64_t token;
+    CGDirectDisplayID displayID;
+    CGRect screen;
+    CGRect selectedPoints;
+    PixelRegion updatedPixels;
+} CaptureRequest;
+
+static void failRequest(CaptureRequest request, NSString *message) {
+    switch (request.kind) {
+        case TextRecognition:
+            // Rust copies the borrowed UTF-8 string before this call returns.
+            sr_recognized(request.token, -SRRecognitionText, message.UTF8String, NULL, 0);
+            break;
+        case UpdatedRegion:
+            sr_recapture_failed(request.token);
+            break;
+        case SelectedRegion:
+        case FullDisplay:
+            captureFailed(message);
+            break;
+    }
+}
+
+static void reportCaptureError(CaptureRequest request, NSError *error) {
+    BOOL denied = [error.domain isEqualToString:SCStreamErrorDomain] &&
+                  error.code == SCStreamErrorUserDeclined;
+    failRequest(request, denied ? permissionHelp : @"请检查显示器连接和屏幕录制权限，然后重试。");
+}
+
+static bool validRegion(CGRect region, CGSize size) {
+    return isfinite(region.origin.x) && isfinite(region.origin.y) &&
+           region.size.width > 0 && region.size.height > 0 &&
+           CGRectContainsRect((CGRect){CGPointZero, size}, region);
+}
+
+// ScreenCaptureKit expects sourceRect in display-local points and output
+// dimensions in pixels. Round both edges outwards, as the size label does.
+// Never submit a request with an empty sourceRect: that means the full screen.
+static bool configureCapture(SCStreamConfiguration *config, CaptureRequest request,
+                             CGFloat scale, PixelRegion *pixels) {
+    CGSize points = request.screen.size;
+    CGFloat width = round(points.width * scale), height = round(points.height * scale);
+    if (!isfinite(scale) || scale <= 0 || !(width > 0 && width <= UINT32_MAX) ||
+        !(height > 0 && height <= UINT32_MAX)) return false;
+
+    CGSize display = CGSizeMake(width, height);
+    CGRect crop = (CGRect){CGPointZero, display};
+    CGFloat sx = width / points.width, sy = height / points.height;
+    if (request.kind == UpdatedRegion) {
+        if (!CGSizeEqualToSize(request.updatedPixels.display, display)) return false;
+        crop = request.updatedPixels.crop;
+    } else if (request.kind != FullDisplay) {
+        CGRect region = request.selectedPoints;
+        if (!validRegion(region, points)) return false;
+        crop = CGRectIntegral(CGRectApplyAffineTransform(region, CGAffineTransformMakeScale(sx, sy)));
+        crop = CGRectIntersection(crop, (CGRect){CGPointZero, display});
+    }
+    if (!validRegion(crop, display)) return false;
+    if (request.kind != FullDisplay) {
+        config.sourceRect = CGRectMake(crop.origin.x / sx, crop.origin.y / sy,
+                                       crop.size.width / sx, crop.size.height / sy);
+    }
+    config.width = (size_t)crop.size.width;
+    config.height = (size_t)crop.size.height;
+    config.showsCursor = NO;
+    *pixels = (PixelRegion){display, crop};
+    return true;
+}
+
+static void deliverCapture(CGImageRef image, CaptureRequest request, PixelRegion pixels,
+                           NSData *windows) {
+    if (request.kind == TextRecognition) {
+        // Standalone OCR never creates an editor or a second image backing.
+        if ([NSProcessInfo.processInfo.arguments containsObject:@"--measure-ocr"]) {
+            fprintf(stderr, "region_width=%zu region_height=%zu\n", CGImageGetWidth(image),
+                    CGImageGetHeight(image));
+        }
+        SRRecognizeOCRImage(image, request.token);
+        return;
+    }
+
+    // The block owns the image and window list until the synchronous Rust
+    // callback returns. The pixel descriptor lives only on the worker stack.
+    CGImageRetain(image);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        const uint32_t region[] = {pixels.crop.origin.x, pixels.crop.origin.y,
+                                   pixels.display.width, pixels.display.height};
+        bool sent = sr_captured(image, (uint32_t)CGImageGetWidth(image), (uint32_t)CGImageGetHeight(image),
+                                request.displayID, request.screen.size.width, request.screen.size.height,
+                                windows.bytes, SRRectCount(windows),
+                                request.kind == FullDisplay ? NULL : region, request.token);
+        CGImageRelease(image);
+        if (!sent) {
+            failRequest(request, @"无法转换截图，请检查可用内存并重试。");
+        } else if (request.kind != UpdatedRegion) {
+            // Only after handing a new capture to the editor. Do not delay
+            // the picker, permission check or an in-editor resize.
+            SRPrepareTextRecognition(SRNextCapture);
+        }
+    });
+}
+
+static void captureDisplay(SCShareableContent *content, CaptureRequest request) {
+    SCDisplay *display = findDisplay(content, request.displayID);
+    if (!display || !CGRectEqualToRect(request.screen, CGDisplayBounds(request.displayID))) {
+        failRequest(request, @"目标显示器已断开或布局已改变，请重新选择。");
+        return;
+    }
+    SCContentFilter *filter = desktopFilter(content, display);
+    SCStreamConfiguration *config = [SCStreamConfiguration new];
+    PixelRegion pixels;
+    if (!filter || !configureCapture(config, request, filter.pointPixelScale, &pixels)) {
+        failRequest(request, @"无法确定选区或显示器比例，请重新选择。");
+        return;
+    }
+    NSData *windows = request.kind == TextRecognition ? nil : selectableWindows(request.screen);
+    [SCScreenshotManager captureImageWithFilter:filter configuration:config
+                             completionHandler:^(CGImageRef image, NSError *error) {
+        if (!image || error) {
+            reportCaptureError(request, error);
+            return;
+        }
+        if (CGImageGetWidth(image) != config.width || CGImageGetHeight(image) != config.height ||
+            !CGRectEqualToRect(request.screen, CGDisplayBounds(request.displayID))) {
+            failRequest(request, @"选区尺寸或显示器布局已改变，请重新选择。");
+            return;
+        }
+        deliverCapture(image, request, pixels, windows);
+    }];
+}
+
+// Only an explicit full-screen command or a confirmed region reaches here.
+static void captureFrame(CaptureRequest request) {
+    if (CGRectIsEmpty(request.screen) ||
+        !CGRectEqualToRect(request.screen, CGDisplayBounds(request.displayID))) {
+        failRequest(request, @"目标显示器已断开或布局已改变，请重新选择。");
+        return;
+    }
+    if (!screenCaptureAllowed()) {
+        failRequest(request, permissionHelp);
+        return;
+    }
+    [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
+        completionHandler:^(SCShareableContent *content, NSError *error) {
+        if (error || !content) {
+            reportCaptureError(request, error);
+            return;
+        }
+        captureDisplay(content, request);
+    }];
+}
+
+void sr_capture(void) {
+    // Defer the permission prompt until GPUI has released the launcher.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CGDirectDisplayID target = pointerDisplay();
+        if (target == kCGNullDirectDisplay) {
+            captureFailed(@"找不到鼠标所在的显示器，请移动鼠标后重试。");
+            return;
+        }
+        captureFrame((CaptureRequest){.kind = FullDisplay, .displayID = target,
+                                      .screen = CGDisplayBounds(target)});
+    });
+}
+
+#pragma mark - Live selection
+
+static void chooseRegion(CaptureRequest request) {
+    NSScreen *screen = nil;
+    for (NSScreen *candidate in NSScreen.screens) {
+        if ([candidate.deviceDescription[@"NSScreenNumber"] unsignedIntValue] == request.displayID) {
+            screen = candidate;
+            break;
+        }
+    }
+    if (!screen || !CGRectEqualToRect(request.screen, CGDisplayBounds(request.displayID))) {
+        failRequest(request, @"目标屏幕已断开，请重新选择。");
+        return;
+    }
+    // No content request or permission prompt until the panel has closed
+    // with a valid selection. Cancelling completes the pending command once.
+    SRChooseRegion(screen, windowRects(request.screen), ^(CGRect region) {
+        if (!validRegion(region, request.screen.size)) {
+            if (request.kind == TextRecognition) sr_dialog_done(request.token, SRDialogOCR, NULL);
+            else sr_capture_failed();
+            return;
+        }
+        CaptureRequest confirmed = request;
+        confirmed.selectedPoints = region;
+        captureFrame(confirmed);
+    });
+}
+
+static uint32_t selectRegion(CaptureKind kind, uint64_t token) {
+    CGDirectDisplayID target = pointerDisplay();
+    if (target == kCGNullDirectDisplay) {
+        if (kind == TextRecognition) sr_message("找不到鼠标所在的显示器，请移动鼠标后重试。");
+        else captureFailed(@"找不到鼠标所在的显示器，请移动鼠标后重试。");
+        return 0;
+    }
+    CaptureRequest request = {.kind = kind, .token = token, .displayID = target,
+                              .screen = CGDisplayBounds(target)};
+    dispatch_async(dispatch_get_main_queue(), ^{ chooseRegion(request); });
+    return target;
+}
+
+void sr_select_capture(void) { selectRegion(SelectedRegion, 0); }
+
+uint32_t sr_select_ocr(uint64_t token) {
+    uint32_t display = selectRegion(TextRecognition, token);
+    if (display) SRPrepareTextRecognition(SROCRRequested);
+    return display;
+}
+
+void sr_recapture(uint64_t token, uint32_t display, uint32_t screen_w, uint32_t screen_h,
+                  const uint32_t crop[4]) {
+    // The editor lends crop only for this call. Capture the values by copy
+    // before deferring to the main queue, and never target the mouse's screen.
+    CGSize size = CGSizeMake(screen_w, screen_h);
+    CGRect rect = crop ? CGRectMake(crop[0], crop[1], crop[2], crop[3]) : CGRectNull;
+    if (!display || !token || !validRegion(rect, size)) {
+        sr_recapture_failed(token);
+        return;
+    }
+    CaptureRequest request = {.kind = UpdatedRegion, .token = token, .displayID = display,
+                              .screen = CGDisplayBounds(display), .updatedPixels = {size, rect}};
+    dispatch_async(dispatch_get_main_queue(), ^{ captureFrame(request); });
+}
+
+bool sr_measure_select_ocr(bool full) { return SRConfirmMeasuredRegion(full); }

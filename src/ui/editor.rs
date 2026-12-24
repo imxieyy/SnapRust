@@ -1,0 +1,262 @@
+//! One editor owns a frozen display and a single selection. StartMode
+//! describes what to do with the first selection, Action describes each
+//! subsequent operation. Only the view layer deals with toolbar layout.
+mod actions;
+pub(crate) mod bindings;
+mod effects;
+mod keyboard;
+#[cfg(target_os = "macos")]
+pub(crate) mod measure;
+mod pointer;
+mod preview;
+mod reader;
+mod text;
+mod view;
+#[cfg(all(feature = "visual-test", target_os = "macos"))]
+mod visual_checks;
+
+use crate::{
+    capture::{Capture, Picture},
+    events::SessionId,
+    paint::{self, Mark, Rect, Tool},
+    platform,
+    selection::{self, Drag, Pos},
+};
+use gpui::{Context, FocusHandle, Window};
+use snaprust_core::actions::Action;
+pub use snaprust_core::actions::StartMode;
+use snaprust_core::{annotations::Annotations, ocr::OcrCache, reading};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, PartialEq)]
+enum EditorState {
+    Ready,
+    Recapturing,
+    Dialog,
+    Recognizing,
+    Export,
+}
+
+pub struct Editor {
+    session: SessionId,
+    mode: StartMode,
+    capture: Capture,
+
+    // The crop and all marks remain in source pixels. Preview images are disposable.
+    preview: Option<preview::Preview>,
+    needs_preview: bool,
+    ocr: OcrCache,
+    reader: Option<reader::Reader>,
+    recognition_hint: Option<gpui::Task<()>>,
+    focus: FocusHandle,
+    pointer: Pos,
+    crop: Option<Rect>,
+    // The last confirmed crop may be smaller than the stored image. Never
+    // widen it on failure and expose pixels the user already cropped out.
+    last_valid_crop: Rect,
+    drag: Option<Drag>,
+
+    // Strokes and inline text count as undo steps only after confirmation.
+    tool: Tool,
+    color: u32,
+    width: f32,
+    annotations: Annotations,
+    draft: Option<Mark>,
+    pending_text: Option<text::TextDraft>,
+
+    state: EditorState,
+    notice: String,
+    more: bool,
+    tooltip: Option<Action>,
+}
+
+fn pixel_hex(image: &crate::frame::FrozenFrame, [x, y]: Pos) -> String {
+    let [left, top, width, height] = image.bounds();
+    let [r, g, b, _] = image
+        .get_pixel(
+            x.clamp(left, left + width - 1),
+            y.clamp(top, top + height - 1),
+        )
+        .0;
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
+impl Editor {
+    pub fn new(
+        mut capture: Capture,
+        session: SessionId,
+        mode: StartMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+
+        Self::mount_capture(&mut capture, window);
+
+        let bounds = capture.image.bounds();
+        let mut this = Self {
+            session,
+            mode: StartMode::Select,
+            capture,
+
+            preview: None,
+            needs_preview: false,
+            ocr: OcrCache::default(),
+            reader: None,
+            recognition_hint: None,
+            focus,
+            pointer: [0, 0],
+            crop: None,
+            last_valid_crop: bounds,
+            drag: None,
+            tool: Tool::Select,
+            color: 0xff5147,
+            width: 3.,
+            annotations: Annotations::default(),
+            draft: None,
+            pending_text: None,
+            state: EditorState::Ready,
+            notice: String::new(),
+            more: false,
+            tooltip: None,
+        };
+        // The first pointer position is a selection boundary. The live
+        // picker starts addressing individual pixels on its first event.
+        this.pointer = this.position(window.mouse_position(), window);
+        (this.mode, this.crop) = mode.initial(bounds);
+        this
+    }
+
+    fn mount_capture(capture: &mut Capture, window: &Window) {
+        if let Some(mount) = platform::SERVICES.mount {
+            mount(capture, window);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn display_matches(&self, cx: &gpui::App) -> bool {
+        self.capture.display_matches(cx)
+    }
+
+    fn size(&self) -> Pos {
+        self.capture.screen_pixels
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn can_close_window(&self) -> bool {
+        !matches!(self.state, EditorState::Dialog | EditorState::Export)
+    }
+
+    fn scale(&self, window: &Window) -> [f32; 2] {
+        self.viewport(window).scale
+    }
+
+    fn full(&self) -> Rect {
+        self.capture.full()
+    }
+
+    fn target(&self) -> Rect {
+        self.capture
+            .windows
+            .iter()
+            .copied()
+            .find(|r| selection::contains(*r, self.pointer))
+            .map(|r| selection::fit(r, self.size()))
+            .unwrap_or_else(|| self.capture.image.bounds())
+    }
+
+    // Until a selection is fixed, the toolbar acts on the window under
+    // the pointer. Use the same source-pixel bounds for preview and output.
+    fn selection_or_target(&self) -> Rect {
+        self.crop.unwrap_or_else(|| self.target())
+    }
+
+    fn color_at_pointer(&self) -> String {
+        pixel_hex(&self.capture.image, self.pointer)
+    }
+
+    fn confirm_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tool = Tool::Select;
+        self.finish_crop_change();
+        if let Some(action) = self.mode.take_selection() {
+            self.action(action, window, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    // Moving a handle inside the frozen pixels is just a crop. Only a
+    // confirmed move beyond them needs another one-shot region capture.
+    fn finish_crop_change(&mut self) {
+        self.invalidate_selection();
+        let Some(crop) = self.crop else { return };
+        if self.capture.image.local_rect(crop).is_some() {
+            self.last_valid_crop = crop;
+            return;
+        }
+        self.state = EditorState::Recapturing;
+        platform::recapture(self.session, self.capture.display, self.size(), crop);
+    }
+
+    // Both the preview and OCR describe the current selection's pixels.
+    // A crop, edit or undo invalidates them together, before the next frame.
+    fn invalidate_selection(&mut self) {
+        self.ocr.clear();
+        self.needs_preview = true;
+    }
+
+    // Pointer events may outnumber frames considerably on a trackpad.
+    // Coalesce them into a single preview upload per displayed frame.
+    fn refresh_preview(&mut self, window: &mut Window) {
+        if !std::mem::take(&mut self.needs_preview) {
+            return;
+        }
+        if let Some(old) = self.preview.take() {
+            let _ = window.drop_image(old.texture);
+        }
+        if let Some(crop) = self.crop
+            && self.capture.image.local_rect(crop).is_some()
+        {
+            self.preview = preview::Preview::build(
+                &self.capture.image,
+                crop,
+                self.annotations.marks(),
+                self.draft.as_ref(),
+                self.scale(window) == [window.scale_factor(); 2],
+            );
+        }
+    }
+
+    fn flattened(&self, crop: Rect) -> Picture {
+        debug_assert!(self.capture.image.local_rect(crop).is_some());
+        Arc::new(paint::render(
+            &self.capture.image,
+            crop,
+            self.annotations.marks(),
+        ))
+    }
+
+    fn can_edit(&self) -> bool {
+        self.state == EditorState::Ready
+            && self.drag.is_none()
+            && self.draft.is_none()
+            && self.pending_text.is_none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_picker_samples_rgb_without_starting_an_image_action() {
+        let mut mode = StartMode::Color;
+        assert_eq!(mode.take_selection(), None);
+        let image =
+            image::RgbaImage::from_fn(3, 2, |x, y| image::Rgba([x as u8, 159, y as u8, 255]));
+        let image = image.into();
+        assert_eq!(pixel_hex(&image, [1, 0]), "#019F00");
+        assert_eq!(pixel_hex(&image, [3, 2]), "#029F01");
+    }
+}

@@ -1,0 +1,175 @@
+// Embed the native text system over GPUI's frozen image. Only the final
+// string crosses into Rust. The insertion point and border never get exported.
+#import "SnapRust.h"
+#import "AnnotationFocus.h"
+#import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
+#import <QuartzCore/QuartzCore.h>
+
+// Give the input method time to activate between selecting T and clicking
+// the insertion point. GPUI lends the view only for this main-thread call.
+void sr_prepare_inline_text(void *view) {
+    __weak NSView *editor = (__bridge NSView *)view;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [SRAnnotationFocus activateForEditor:editor.window];
+    });
+}
+
+@interface SRAnnotationView : NSTextView
+@property (nonatomic, weak) NSView *editor;
+@property (nonatomic) uint64_t token;
+@property (nonatomic) NSRect available;
+- (void)fitText;
+- (void)finish:(BOOL)commit;
+@end
+
+@implementation SRAnnotationView
+
+- (void)fitText {
+    NSScrollView *scroll = self.enclosingScrollView;
+    if (!scroll) return;
+    NSLayoutManager *layout = self.layoutManager;
+    [layout ensureLayoutForTextContainer:self.textContainer];
+    NSRect used = [layout usedRectForTextContainer:self.textContainer];
+    CGFloat line = [layout defaultLineHeightForFont:self.font];
+    CGFloat width = MAX(56, ceil(NSMaxX(used)) + 5);
+    CGFloat height = MAX(line, MAX(NSMaxY(used), NSMaxY(layout.extraLineFragmentRect))) + 2;
+
+    // Keep the top left fixed when more lines are typed. Text beyond the
+    // selection scrolls during editing and is clipped by the crop at export.
+    NSRect frame = self.available;
+    frame.size.width = MIN(width, NSWidth(frame));
+    frame.size.height = MIN(height, NSHeight(frame));
+    if (!scroll.superview.flipped) frame.origin.y = NSMaxY(self.available) - NSHeight(frame);
+    scroll.frame = frame;
+    self.frameSize = NSMakeSize(width, height);
+    [self scrollRangeToVisible:self.selectedRange];
+}
+
+- (void)didChangeText {
+    [super didChangeText];
+    [self fitText];
+}
+
+- (void)finish:(BOOL)commit {
+    NSView *editor = self.editor;
+    if (!editor) return;
+    self.editor = nil;
+    NSScrollView *scroll = self.enclosingScrollView;
+    NSString *text = commit ? [self.string copy] : nil;
+    uint64_t token = self.token;
+    [editor.window makeFirstResponder:editor];
+    [scroll removeFromSuperview];
+    sr_dialog_done(token, SRInlineText, text.UTF8String);
+}
+
+- (void)keyDown:(NSEvent *)event {
+    // A composing input method gets first use of Return and Escape.
+    if (!self.hasMarkedText) {
+        if (event.keyCode == kVK_Escape) {
+            [self finish:NO];
+            return;
+        }
+        if (event.keyCode == kVK_Return || event.keyCode == kVK_ANSI_KeypadEnter) {
+            if (event.modifierFlags & NSEventModifierFlagShift) [self insertNewline:nil];
+            else [self finish:YES];
+            return;
+        }
+    }
+    [super keyDown:event];
+}
+
+// The menu-bar app has no standard Edit menu to dispatch these commands.
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    NSEventModifierFlags flags = event.modifierFlags & (NSEventModifierFlagCommand |
+        NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption);
+    NSString *key = event.charactersIgnoringModifiers.lowercaseString;
+    if (self.window.firstResponder != self) return NO;
+    if (flags == (NSEventModifierFlagCommand | NSEventModifierFlagShift) && [key isEqual:@"z"]) {
+        [self.undoManager redo];
+        return YES;
+    }
+    if (flags != NSEventModifierFlagCommand) return [super performKeyEquivalent:event];
+    if ([key isEqual:@"a"]) [self selectAll:nil];
+    else if ([key isEqual:@"c"]) [self copy:nil];
+    else if ([key isEqual:@"v"]) [self pasteAsPlainText:nil];
+    else if ([key isEqual:@"x"]) [self cut:nil];
+    else if ([key isEqual:@"z"]) [self.undoManager undo];
+    else return [super performKeyEquivalent:event];
+    return YES;
+}
+@end
+
+static void installTextView(NSView *editor, uint64_t token, NSRect bounds, CGFloat size, uint32_t rgb) {
+    NSView *host = editor.superview;
+    NSWindow *window = editor.window;
+    if (!window || !host || NSIsEmptyRect(bounds)) {
+        sr_dialog_done(token, SRInlineText, NULL);
+        return;
+    }
+    if (!editor.flipped) bounds.origin.y = NSHeight(editor.bounds) - NSMaxY(bounds);
+    NSRect available = [editor convertRect:bounds toView:host];
+    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:available];
+    scroll.drawsBackground = NO;
+    scroll.automaticallyAdjustsContentInsets = NO;
+    scroll.wantsLayer = YES;
+    scroll.layer.borderWidth = 1;
+    scroll.layer.borderColor = [NSColor colorWithSRGBRed:0.26 green:0.65 blue:1 alpha:0.85].CGColor;
+    scroll.layer.cornerRadius = 3;
+
+    SRAnnotationView *field = [[SRAnnotationView alloc] initWithFrame:scroll.contentView.bounds];
+    field.editor = editor;
+    field.token = token;
+    field.available = available;
+    field.accessibilityLabel = @"文字标注";
+    field.drawsBackground = NO;
+    field.richText = NO;
+    field.allowsUndo = YES;
+    field.automaticTextReplacementEnabled = NO;
+    field.automaticSpellingCorrectionEnabled = NO;
+    field.automaticQuoteSubstitutionEnabled = NO;
+    field.automaticDashSubstitutionEnabled = NO;
+    field.font = [NSFont systemFontOfSize:size];
+    field.textColor = [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.0
+                                         green:((rgb >> 8) & 255) / 255.0
+                                          blue:(rgb & 255) / 255.0 alpha:1];
+    field.insertionPointColor = field.textColor;
+    // Core Text exports explicit line breaks only, with no wrapping or padding.
+    field.textContainerInset = NSZeroSize;
+    field.textContainer.lineFragmentPadding = 0;
+    field.textContainer.widthTracksTextView = NO;
+    field.textContainer.heightTracksTextView = NO;
+    field.textContainer.containerSize = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
+    scroll.documentView = field;
+    [host addSubview:scroll positioned:NSWindowAbove relativeTo:editor];
+    [field fitText];
+
+    // The user may have switched apps since selecting T.
+    [SRAnnotationFocus activateForEditor:window];
+    if (![window makeFirstResponder:field] || window.firstResponder != field) [field finish:NO];
+}
+
+// GPUI lends the view on the main thread. Wait for its event handler to
+// return before changing first responder. A closed editor is never retained.
+void sr_begin_inline_text(void *view, uint64_t token, double x, double y,
+                          double width, double height, double fontSize, uint32_t rgb) {
+    __weak NSView *editor = (__bridge NSView *)view;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        installTextView(editor, token, NSMakeRect(x, y, width, height), fontSize, rgb);
+    });
+}
+
+void sr_commit_inline_text(void *view, uint64_t token) {
+    __weak NSView *owner = (__bridge NSView *)view;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSView *editor = owner;
+        for (NSView *child in editor.superview.subviews) {
+            if (![child isKindOfClass:NSScrollView.class]) continue;
+            SRAnnotationView *field = ((NSScrollView *)child).documentView;
+            if ([field isKindOfClass:SRAnnotationView.class] && field.editor == editor && field.token == token) {
+                [field finish:YES];
+                return;
+            }
+        }
+    });
+}

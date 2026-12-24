@@ -1,0 +1,229 @@
+//! The native tooltip rectangles and visible buttons share this layout.
+
+use crate::{
+    events::{Command, Shortcut},
+    platform::{self, keys},
+    ui::editor::StartMode,
+    ui::{ACCENT, Icon, ToolButton, WHITE},
+};
+use gpui::{CursorStyle, Div, MouseButton, Stateful, Window, div, prelude::*, px, rgb, rgba};
+
+const BUTTON: f32 = 32.;
+const SPACING: f32 = 4.;
+const PADDING: f32 = 6.;
+const GRIP: f32 = 16.;
+const DIVIDER: f32 = 1.;
+const BORDER: f32 = 1.;
+const START: f32 = PADDING + BORDER + GRIP + SPACING;
+const STEP: f32 = BUTTON + SPACING;
+
+type Button = ToolButton<Command>;
+use Command::Capture;
+const CAPTURE: &[Button] = &[
+    Button::new(Capture(StartMode::Select), Icon::Capture, "自由框选截图"),
+    Button::new(Capture(StartMode::Ocr), Icon::Ocr, "OCR 文字识别"),
+    Button::new(
+        Capture(StartMode::AnnotateText),
+        Icon::AnnotateText,
+        "文字标注",
+    ),
+    Button::new(Capture(StartMode::Pin), Icon::Pin, "贴到桌面"),
+    Button::new(Capture(StartMode::Save), Icon::Save, "保存 PNG"),
+    Button::new(Capture(StartMode::Copy), Icon::Copy, "复制图片"),
+];
+const SCREEN: &[Button] = &[
+    Button::new(Capture(StartMode::Full), Icon::FullScreen, "全屏截图"),
+    Button::new(Capture(StartMode::Color), Icon::ColorPicker, "屏幕取色"),
+    Button::new(Capture(StartMode::Qr), Icon::Qr, "识别二维码"),
+    Button::new(Capture(StartMode::Redact), Icon::Privacy, "隐私遮盖"),
+];
+const UTILITIES: &[Button] = &[
+    Button::new(Command::PinClipboard, Icon::PinClipboard, "剪贴板贴图"),
+    Button::new(Command::TogglePins, Icon::TogglePins, "隐藏或恢复贴图"),
+    Button::new(Command::History, Icon::History, "截图历史"),
+    Button::new(Command::Settings, Icon::Settings, "快捷键设置"),
+];
+
+const GROUPS: [&[Button]; 3] = [CAPTURE, SCREEN, UTILITIES];
+const TOOL_COUNT: usize = CAPTURE.len() + SCREEN.len() + UTILITIES.len();
+const DIVIDER_STEP: f32 = DIVIDER + SPACING;
+const MORE_X: f32 = START + STEP * TOOL_COUNT as f32 + DIVIDER_STEP * GROUPS.len() as f32;
+pub const WIDTH: f32 = MORE_X + STEP + BUTTON + PADDING + BORDER;
+pub const HEIGHT: f32 = 44.;
+
+fn button_label(command: Command, title: &str, shortcut: Shortcut) -> String {
+    let Some(index) = command.shortcut_index() else {
+        return title.to_owned();
+    };
+    let chord = platform::active_shortcut(index);
+    let key = if !chord.is_empty() {
+        keys::display(&chord)
+    } else if index == 0 {
+        // The visual checks render without registering any global hotkeys.
+        match shortcut {
+            Shortcut::Preferred | Shortcut::Shared => keys::display(keys::CAPTURE),
+            Shortcut::Fallback => keys::display(keys::CAPTURE_FALLBACK),
+            Shortcut::Unavailable => String::new(),
+        }
+    } else {
+        String::new()
+    };
+    if key.is_empty() {
+        title.to_owned()
+    } else {
+        format!("{title}  {key}")
+    }
+}
+
+fn tooltip_regions(shortcut: Shortcut) -> Vec<(f32, f32, String)> {
+    let mut regions = vec![(PADDING + BORDER, GRIP, "拖动工具条".into())];
+    let mut x = START;
+    for group in GROUPS {
+        for tool in group {
+            let label = button_label(tool.action, tool.label, shortcut);
+            regions.push((x, BUTTON, label));
+            x += STEP;
+        }
+        x += DIVIDER_STEP;
+    }
+    regions.push((MORE_X, BUTTON, "更多工具".into()));
+    regions.push((MORE_X + STEP, BUTTON, "收起工具条  Esc".into()));
+    regions
+}
+
+pub(super) fn register_tips(window: &Window, shortcut: Shortcut) {
+    platform::launcher_tips(window, &tooltip_regions(shortcut));
+}
+
+fn control(icon: Icon, label: &'static str, side: f32, primary: bool) -> Stateful<Div> {
+    div()
+        .flex()
+        .items_center()
+        .id(label)
+        .aria_label(label)
+        .justify_center()
+        .size(px(BUTTON))
+        .flex_none()
+        .rounded(px(7.))
+        .cursor_pointer()
+        .when(primary, |b| b.bg(rgb(ACCENT)))
+        .hover(move |s| s.bg(rgba(if primary { 0x3379e9ff } else { 0xffffff20 })))
+        .active(move |s| s.bg(rgba(if primary { 0x1958bfff } else { 0xffffff31 })))
+        .child(icon.element(WHITE, side))
+}
+
+pub(super) fn render() -> Div {
+    let grip = div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(GRIP))
+        .h(px(BUTTON))
+        .cursor(CursorStyle::OpenHand)
+        .child(Icon::Grip.element(0x92969e, 10.))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move());
+
+    let mut bar = div()
+        .flex()
+        .items_center()
+        .size_full()
+        .gap(px(SPACING))
+        .px(px(PADDING))
+        .rounded(px(11.))
+        .bg(rgba(0x28292cfa))
+        .border_1()
+        .border_color(rgba(0xffffff30))
+        .child(grip);
+    for group in GROUPS {
+        bar = bar
+            .children(group.iter().copied().map(|tool| {
+                control(
+                    tool.icon,
+                    tool.label,
+                    18.,
+                    tool.action == Capture(StartMode::Select),
+                )
+                .on_click(move |_, _, _| tool.action.send())
+            }))
+            .child(div().w(px(DIVIDER)).h(px(16.)).bg(rgba(0xffffff33)));
+    }
+    bar.child(
+        control(Icon::More, "更多工具", 18., false)
+            .on_click(|_, window, _| platform::more_tools(window)),
+    )
+    .child(
+        control(Icon::Close, "收起工具条", 13., false)
+            .on_click(|_, window, _| window.remove_window()),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn annotation_and_ocr_are_separate_adjacent_actions() {
+        assert_eq!(
+            CAPTURE[1],
+            ToolButton::new(Capture(StartMode::Ocr), Icon::Ocr, "OCR 文字识别")
+        );
+        assert_eq!(
+            CAPTURE[2],
+            ToolButton::new(
+                Capture(StartMode::AnnotateText),
+                Icon::AnnotateText,
+                "文字标注"
+            )
+        );
+        assert!(
+            GROUPS
+                .iter()
+                .flat_map(|group| group.iter())
+                .all(|tool| !tool.label.is_empty())
+        );
+        assert_eq!((WIDTH, HEIGHT), (621., 44.));
+    }
+
+    #[test]
+    fn every_global_action_has_one_visible_button() {
+        let mut rows: Vec<i32> = GROUPS
+            .iter()
+            .flat_map(|group| group.iter())
+            .filter_map(|b| b.action.shortcut_index())
+            .collect();
+        rows.sort_unstable();
+        assert_eq!(rows, (0..13).collect::<Vec<_>>());
+        let tips = tooltip_regions(Shortcut::Unavailable);
+        assert_eq!(tips.len(), TOOL_COUNT + 3);
+        for pair in tips.windows(2) {
+            assert!(pair[0].0 + pair[0].1 <= pair[1].0);
+        }
+    }
+
+    #[test]
+    fn shortcut_registration_only_changes_the_capture_tooltip() {
+        let preferred = tooltip_regions(Shortcut::Preferred);
+        let fallback = tooltip_regions(Shortcut::Fallback);
+        assert_eq!(
+            preferred[1],
+            (
+                27.,
+                32.,
+                format!("自由框选截图  {}", keys::display(keys::CAPTURE))
+            )
+        );
+        assert_eq!(
+            fallback[1],
+            (
+                27.,
+                32.,
+                format!("自由框选截图  {}", keys::display(keys::CAPTURE_FALLBACK))
+            )
+        );
+        assert_eq!(preferred[2..], fallback[2..]);
+        assert_eq!(
+            preferred.last(),
+            Some(&(582., 32., "收起工具条  Esc".into()))
+        );
+    }
+}

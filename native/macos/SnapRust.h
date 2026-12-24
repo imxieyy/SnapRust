@@ -1,0 +1,148 @@
+#pragma once
+
+#include <CoreGraphics/CGDataProvider.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// SnapRust's internal C interface. Rust declarations live in src/platform/macos/ffi.rs.
+// Calls use the main thread unless the implementation explicitly says otherwise.
+// Strings are UTF-8 and rectangles are xywh. Buffers are borrowed only for
+// the call. Asynchronous consumers copy values or retain a CGDataProvider.
+// Frozen frames are BGRA8. Composited pictures are RGBA8.
+
+typedef enum : int32_t {
+    SRMenuCapture = 1,
+    SRMenuHistory = 2,
+    SRMenuClearHistory = 3,
+    SRMenuToggleHistory = 4,
+    SRMenuQuit = 5,
+    SRMenuHome = 6,
+    SRMenuPractice = 7,
+    SRMenuFull = 8,
+    SRMenuColor = 9,
+    SRMenuQR = 10,
+    SRMenuRedact = 11,
+    SRMenuRetry = 12,
+    SRMenuOCR = 13,
+    SRMenuAnnotate = 14,
+    SRMenuPin = 15,
+    SRMenuSave = 16,
+    SRMenuCopy = 17,
+    SRMenuBindingsChanged = 18,
+} SRMenuCommand;
+
+typedef enum : int32_t {
+    SRRecognitionText = 1,
+    SRRecognitionQR = 2,
+    SRRecognitionSensitive = 3,
+    SRRecognitionLayout = 4,
+} SRRecognitionKind;
+
+typedef enum : int32_t {
+    SRInlineText = 1,
+    SRDialogOCR = 2,
+    SRDialogSave = 3,
+    SRDialogQR = 4,
+} SRDialogKind;
+
+// Status item, keyboard shortcuts and GPUI's borrowed AppKit views.
+void sr_install(void);
+// Live diagnostics only. Main-thread calls borrow a GPUI view for one call.
+bool sr_measure_start(void);
+// Standalone process. Only the manual mode registers Control + 1.
+bool sr_measure_picker_start(bool manual);
+bool sr_measure_visible(void *view, bool sheet);
+void sr_measure_cancel_sheet(void *view);
+bool sr_measure_pin_visible(void);
+void sr_close_measurement_pin(void);
+void sr_report_memory(void);
+void sr_uninstall(void);
+int sr_shortcut_status(int index);
+int sr_retry_capture(void);
+void sr_more_tools(void *view);
+void sr_show_settings(void);
+void sr_pin_clipboard(void);
+void sr_toggle_pins(void);
+const char *sr_active_shortcut(int index);
+const char *sr_editor_preference(const char *identifier);
+void sr_save_editor_preference(const char *identifier, const char *value);
+
+// Rust owns the returned UTF-8 buffers. Copy each before the next call.
+// NULL from set means success. An empty chord deliberately clears the key.
+int sr_editor_key_count(void);
+const char *sr_editor_key_title(int index);
+const char *sr_editor_key_binding(int index);
+const char *sr_editor_key_default(int index);
+const char *sr_editor_key_set(int index, const char *chord);
+void sr_editor_key_reset(void);
+void sr_show_launcher(void *view);
+void sr_launcher_tips(void *view, const float (*spans)[2], const char *const *labels, size_t count);
+// On the capture worker, create returns an owned, read-locked surface.
+// Release on the last reader's thread. Mount the backdrop on the main thread.
+void *sr_surface_create(const void *image, uint32_t width, uint32_t height,
+                        const uint8_t **data, size_t *stride);
+void sr_surface_release(void *surface);
+// Display-local points, top-left origin. A NULL surface clears the old backdrop.
+bool sr_backdrop(void *view, void *surface, const double frame[4]);
+void sr_overlay(void *view, uint32_t displayID, uint64_t token);
+void sr_message(const char *message);
+void sr_dialog(void *view, uint64_t token, int kind, const char *value);
+void sr_show_ocr(uint64_t token, uint32_t display, const char *text);
+void sr_prepare_inline_text(void *view);
+// Origin and space to the bottom right of the crop in top-left view points.
+// A matching sr_dialog_done returns the annotation or NULL on cancellation.
+void sr_begin_inline_text(void *view, uint64_t token, double x, double y,
+                          double width, double height, double fontSize, uint32_t rgb);
+void sr_commit_inline_text(void *view, uint64_t token);
+
+// Clipboard version protects a newer copy from an older, slow PNG encoder.
+int64_t sr_clipboard_version(void);
+bool sr_copy_png(const uint8_t *bytes, size_t count, int64_t version);
+bool sr_copy_text(const char *text);
+
+// A display ID of zero requests a centered pin. Otherwise position and size
+// are in points relative to the top left of the captured display.
+// Providers are borrowed. The pin or Vision request retains the data it needs.
+bool sr_pin(CGDataProviderRef provider, uint32_t w, uint32_t h, uint32_t display_id,
+            double x, double y, double point_width, double point_height, void *sourceView);
+void sr_capture(void);
+// A free selection obtains no pixels until the user confirms the region.
+// Recapture borrows display-relative pixels only for the duration of the call.
+void sr_select_capture(void);
+void sr_recapture(uint64_t token, uint32_t display, uint32_t screen_w, uint32_t screen_h,
+                  const uint32_t crop[4]);
+// Opens a live selection panel. No capture happens until a valid region is confirmed.
+uint32_t sr_select_ocr(uint64_t token);
+bool sr_measure_select_ocr(bool full);
+// A non-NULL crop selects xywh pixels in a frozen BGRA frame. NULL means
+// the provider contains a precomposited RGBA selection.
+void sr_recognize(CGDataProviderRef provider, uint32_t width, uint32_t height,
+                  size_t stride, const uint32_t *crop, int mode, uint64_t token);
+void sr_sample(uint8_t *rgba, uint32_t width, uint32_t height);
+bool sr_symbol(const char *name, uint8_t *buffer, int side);
+// Borrowed on the calling thread. Empty bounds mean no visible ink.
+// On failure, use the whole crop for the annotation preview.
+bool sr_text_bounds(float x, float y, float fontSize, const uint8_t *text, size_t length,
+                    const uint32_t crop[4], uint32_t result[4]);
+void sr_draw_text(uint8_t *pixels, uint32_t width, uint32_t height, float x, float y,
+                  float fontSize, const uint8_t *rgb, const uint8_t *text, size_t length);
+
+// Native -> Rust. A token identifies one editor session, not one request.
+// NULL dialog text means cancel. Negative recognition modes indicate failure.
+void sr_command(int command);
+void sr_lost_screen(uint64_t token);
+// Capture.m lends a CGImage and window bounds synchronously on a worker.
+// The fallback writes into a packed BGRA buffer owned by Rust.
+// region, when present, is [pixel x, pixel y, display pixel width, display
+// pixel height]. A nonzero token identifies the editor requesting a new crop.
+// On false no event was queued. Capture.m reports failure to the caller.
+bool sr_draw_capture_bgra(const void *image, uint8_t *pixels, size_t length);
+bool sr_captured(const void *image, uint32_t width, uint32_t height,
+                 uint32_t display_id, double point_w, double point_h,
+                 const double *windows, size_t window_count, const uint32_t *region,
+                 uint64_t token);
+void sr_capture_failed(void);
+void sr_recapture_failed(uint64_t token);
+void sr_recognized(uint64_t token, int mode, const char *text, const double *boxes, size_t count);
+void sr_dialog_done(uint64_t token, int kind, const char *text);

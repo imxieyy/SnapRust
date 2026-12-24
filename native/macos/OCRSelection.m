@@ -1,0 +1,286 @@
+#import "OCRSelection.h"
+#import <Carbon/Carbon.h>
+#import <QuartzCore/QuartzCore.h>
+
+@interface SRSelectionPanel : NSPanel
+- (instancetype)initWithFrame:(NSRect)frame;
+- (void)beginWithWindows:(NSArray<NSValue *> *)windows completion:(void (^)(CGRect))completion;
+- (BOOL)finish:(CGRect)region;
+@end
+
+@interface SRRegionView : NSView
+- (instancetype)initWithFrame:(NSRect)frame windows:(NSArray<NSValue *> *)windows;
+- (void)hoverAt:(NSPoint)point;
+@end
+
+// The mask consists of four solid layers around a live view of the desktop.
+// There is no desktop image, image-sized drawing buffer or event monitor.
+static NSView *overlayPart(NSView *parent, CGFloat alpha) {
+    NSView *part = [[NSView alloc] initWithFrame:NSZeroRect];
+    part.wantsLayer = YES;
+    part.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:alpha].CGColor;
+    [parent addSubview:part];
+    return part;
+}
+
+@implementation SRRegionView {
+    NSArray<NSValue *> *_windows;
+    NSView *_top, *_bottom, *_left, *_right, *_outline;
+    NSTextField *_dimensions;
+    NSPoint _anchor;
+    BOOL _pressed;
+    CGRect _region;
+}
+
+- (instancetype)initWithFrame:(NSRect)frame windows:(NSArray<NSValue *> *)windows {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    _windows = [windows copy];
+    self.wantsLayer = YES;
+    _top = overlayPart(self, 0.36);
+    _bottom = overlayPart(self, 0.36);
+    _left = overlayPart(self, 0.36);
+    _right = overlayPart(self, 0.36);
+    // One alpha step keeps the clear area receptive to mouse clicks.
+    _outline = overlayPart(self, 1. / 255.);
+    _outline.layer.borderWidth = 1;
+    _outline.layer.borderColor = [NSColor colorWithSRGBRed:0.19 green:0.57 blue:1 alpha:1].CGColor;
+    _dimensions = [NSTextField labelWithString:@""];
+    _dimensions.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
+    _dimensions.textColor = NSColor.whiteColor;
+    _dimensions.alignment = NSTextAlignmentCenter;
+    _dimensions.backgroundColor = [NSColor colorWithWhite:0.08 alpha:0.88];
+    _dimensions.drawsBackground = YES;
+    [self addSubview:_dimensions];
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
+                NSTrackingActiveAlways | NSTrackingInVisibleRect
+        owner:self userInfo:nil]];
+    [self showRegion:CGRectNull];
+    return self;
+}
+
+// NSView does the window-to-local flip, including on displays with negative origins.
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (BOOL)needsPanelToBecomeKey { return YES; }
+- (NSView *)hitTest:(NSPoint)point { return self; }
+- (void)resetCursorRects { [self addCursorRect:self.bounds cursor:NSCursor.crosshairCursor]; }
+
+- (void)showRegion:(CGRect)region {
+    if (CGRectEqualToRect(region, _region)) return;
+    _region = region;
+    BOOL empty = CGRectIsEmpty(region);
+    CGFloat w = NSWidth(self.bounds), h = NSHeight(self.bounds);
+    _top.frame = empty ? self.bounds : NSMakeRect(0, 0, w, NSMinY(region));
+    _bottom.hidden = _left.hidden = _right.hidden = _outline.hidden = _dimensions.hidden = empty;
+    if (empty) return;
+    _bottom.frame = NSMakeRect(0, NSMaxY(region), w, h - NSMaxY(region));
+    _left.frame = NSMakeRect(0, NSMinY(region), NSMinX(region), NSHeight(region));
+    _right.frame = NSMakeRect(NSMaxX(region), NSMinY(region), w - NSMaxX(region), NSHeight(region));
+    _outline.frame = region;
+
+    NSRect pixels = NSIntegralRect([self convertRectToBacking:region]);
+    _dimensions.stringValue = [NSString stringWithFormat:@"%.0f × %.0f", NSWidth(pixels), NSHeight(pixels)];
+    NSSize label = _dimensions.intrinsicContentSize;
+    label.width = MIN(w, label.width + 14);
+    CGFloat x = MIN(NSMinX(region), w - label.width);
+    CGFloat y = NSMinY(region) - label.height - 5;
+    if (y < 0) y = MIN(NSMinY(region) + 5, h - label.height);
+    _dimensions.frame = (NSRect){NSMakePoint(x, y), label};
+}
+
+- (void)hoverAt:(NSPoint)point {
+    for (NSValue *window in _windows) {
+        CGRect clipped = CGRectIntersection(self.bounds, window.rectValue);
+        if (CGRectContainsPoint(clipped, point)) {
+            [self showRegion:clipped];
+            return;
+        }
+    }
+    [self showRegion:CGRectNull];
+}
+
+- (void)mouseMoved:(NSEvent *)event {
+    if (!_pressed) [self hoverAt:[self convertPoint:event.locationInWindow fromView:nil]];
+}
+
+- (void)mouseEntered:(NSEvent *)event { [self mouseMoved:event]; }
+
+- (void)mouseExited:(NSEvent *)event {
+    if (!_pressed) [self showRegion:CGRectNull];
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    _pressed = YES;
+    _anchor = [self convertPoint:event.locationInWindow fromView:nil];
+    [self hoverAt:_anchor];
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    if (!_pressed) return;
+    NSPoint end = [self convertPoint:event.locationInWindow fromView:nil];
+    if (NSEqualPoints(_anchor, end)) {
+        [self hoverAt:end];
+    } else {
+        CGRect drag = CGRectMake(_anchor.x, _anchor.y, end.x - _anchor.x, end.y - _anchor.y);
+        [self showRegion:CGRectIntersection(self.bounds, CGRectStandardize(drag))];
+    }
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    if (!_pressed) return;
+    // The final location can differ from the last coalesced drag event.
+    [self mouseDragged:event];
+    _pressed = NO;
+    // An empty click or a zero-area drag must never fall back to the display.
+    if (!CGRectIsEmpty(_region)) [(SRSelectionPanel *)self.window finish:_region];
+}
+
+- (void)rightMouseDown:(NSEvent *)event { [self cancelOperation:nil]; }
+- (void)cancelOperation:(id)sender { [(SRSelectionPanel *)self.window finish:CGRectNull]; }
+
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    NSEventModifierFlags modifiers = NSEventModifierFlagCommand | NSEventModifierFlagOption |
+        NSEventModifierFlagControl | NSEventModifierFlagShift;
+    if ((event.modifierFlags & modifiers) == NSEventModifierFlagCommand &&
+        [event.charactersIgnoringModifiers.lowercaseString isEqualToString:@"a"]) {
+        if (!event.isARepeat) [(SRSelectionPanel *)self.window finish:self.bounds];
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
+
+- (void)keyDown:(NSEvent *)event {
+    if (event.isARepeat) return;
+    switch (event.keyCode) {
+        case kVK_Escape: [self cancelOperation:nil]; break;
+        case kVK_Return:
+        case kVK_ANSI_KeypadEnter:
+            if (!_pressed && !CGRectIsEmpty(_region)) [(SRSelectionPanel *)self.window finish:_region];
+            break;
+        default: [super keyDown:event]; break;
+    }
+}
+@end
+
+static SRSelectionPanel *activePanel;
+static void (^pickerObserver)(NSTimeInterval);
+
+void SRMeasurePickerOnly(void (^observer)(NSTimeInterval)) {
+    NSCAssert(NSThread.isMainThread, @"Picker diagnostics require the main thread");
+    pickerObserver = [observer copy];
+}
+
+bool SRIsMeasuringPickerOnly(void) { return pickerObserver != nil; }
+
+@implementation SRSelectionPanel {
+    void (^_completion)(CGRect);
+    NSTimeInterval _presentedAt;
+}
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithContentRect:frame
+        styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+        backing:NSBackingStoreBuffered defer:NO];
+    if (!self) return nil;
+    self.releasedWhenClosed = NO;
+    self.hidesOnDeactivate = NO;
+    self.opaque = NO;
+    self.hasShadow = NO;
+    self.backgroundColor = NSColor.clearColor;
+    self.acceptsMouseMovedEvents = YES;
+    self.level = NSPopUpMenuWindowLevel;
+    self.animationBehavior = NSWindowAnimationBehaviorNone;
+    self.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+        NSWindowCollectionBehaviorFullScreenAuxiliary |
+        NSWindowCollectionBehaviorCanJoinAllApplications |
+        NSWindowCollectionBehaviorIgnoresCycle;
+    return self;
+}
+
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return NO; }
+
+- (void)beginWithWindows:(NSArray<NSValue *> *)windows completion:(void (^)(CGRect))completion {
+    if (activePanel) {
+        completion(CGRectNull);
+        return;
+    }
+    activePanel = self;
+    _completion = [completion copy];
+    SRRegionView *view = [[SRRegionView alloc] initWithFrame:self.contentView.bounds windows:windows];
+    self.contentView = view;
+    [view hoverAt:[view convertPoint:self.mouseLocationOutsideOfEventStream fromView:nil]];
+    [self makeFirstResponder:view];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(cancel:) name:NSApplicationDidChangeScreenParametersNotification
+                object:nil];
+    [center addObserver:self selector:@selector(cancel:) name:NSWindowDidResignKeyNotification object:self];
+    [self makeKeyAndOrderFront:nil];
+    if (!self.visible) [self finish:CGRectNull];
+    else if (pickerObserver) dispatch_async(dispatch_get_main_queue(), ^{ [self checkPresentation]; });
+}
+
+// The overlay is layer-backed. Observe its first visible presentation tree
+// without forcing a redraw. Only the time-limited diagnostic process polls.
+- (void)checkPresentation {
+    if (self != activePanel) return;
+    if (!self.visible || !(self.occlusionState & NSWindowOcclusionStateVisible) ||
+        !self.contentView.layer.presentationLayer) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_MSEC),
+                       dispatch_get_main_queue(), ^{ [self checkPresentation]; });
+        return;
+    }
+    NSTimeInterval presentedAt = GetCurrentEventTime();
+    // Leave the panel on screen briefly, outside the measured interval.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        self->_presentedAt = presentedAt;
+        [self finish:CGRectNull];
+    });
+}
+
+- (void)cancel:(NSNotification *)notification { [self finish:CGRectNull]; }
+
+- (BOOL)finish:(CGRect)region {
+    if (self != activePanel || !_completion) return NO;
+    void (^completion)(CGRect) = _completion;
+    _completion = nil;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center removeObserver:self name:NSApplicationDidChangeScreenParametersNotification object:nil];
+    [center removeObserver:self name:NSWindowDidResignKeyNotification object:self];
+    [self orderOut:nil];
+    [self close];
+    activePanel = nil;
+    completion(pickerObserver ? CGRectNull : region);
+    if (pickerObserver) pickerObserver(_presentedAt);
+    return YES;
+}
+@end
+
+void SRChooseRegion(NSScreen *screen, NSArray<NSValue *> *windows, void (^completion)(CGRect)) {
+    NSCAssert(NSThread.isMainThread, @"Region selection requires the main thread");
+    if (!screen || NSIsEmptyRect(screen.frame) || activePanel) {
+        completion(CGRectNull);
+        return;
+    }
+    SRSelectionPanel *panel = [[SRSelectionPanel alloc] initWithFrame:screen.frame];
+    if (panel) [panel beginWithWindows:windows completion:completion];
+    else completion(CGRectNull);
+}
+
+void SRCancelSelection(void) {
+    NSCAssert(NSThread.isMainThread, @"Region selection requires the main thread");
+    [activePanel finish:CGRectNull];
+}
+
+bool SRConfirmMeasuredRegion(bool full) {
+    NSCAssert(NSThread.isMainThread, @"Region selection requires the main thread");
+    SRSelectionPanel *panel = activePanel;
+    if (!panel.visible) return false;
+    NSRect bounds = panel.contentView.bounds;
+    if (NSIsEmptyRect(bounds)) return false;
+    NSRect center = NSInsetRect(bounds, NSWidth(bounds) * 0.2, NSHeight(bounds) * 0.2);
+    return [panel finish:full ? bounds : center];
+}

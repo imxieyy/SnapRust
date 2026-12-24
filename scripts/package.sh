@@ -1,0 +1,62 @@
+#!/bin/bash
+# Build and sign locally. Do not install the bundle or change macOS permissions.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if [[ "$(uname -s)" != Darwin ]]; then
+    echo "This script builds a macOS application bundle. On Windows use scripts/check-windows.ps1." >&2
+    exit 2
+fi
+target_dir="${CARGO_TARGET_DIR:-target}"
+destination="${1:-dist}"
+output="$destination/SnapRust.app"
+identity="${SNAPRUST_SIGN_IDENTITY:--}"
+
+check_destination() {
+    if [[ -L "$output" ]]; then
+        echo "目标路径是符号链接，未覆盖。" >&2
+        exit 1
+    fi
+    if [[ -e "$output" ]]; then
+        local installed_id
+        installed_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$output/Contents/Info.plist")"
+        if [[ "$installed_id" != local.snaprust.desktop ]]; then
+            echo "目标位置已有其他应用，未覆盖。" >&2
+            exit 1
+        fi
+    fi
+}
+
+build_bundle() {
+    local contents="$stage/SnapRust.app/Contents"
+    mkdir -p "$contents/MacOS" "$contents/Resources"
+    swift scripts/icon.swift "$stage/SnapRust.iconset"
+    iconutil -c icns "$stage/SnapRust.iconset" -o "$contents/Resources/SnapRust.icns"
+    install -m 755 "$target_dir/release/snaprust" "$contents/MacOS/SnapRust"
+    install -m 644 scripts/Info.plist "$contents/Info.plist"
+    plutil -lint "$contents/Info.plist"
+    codesign --force --sign "$identity" "$stage/SnapRust.app"
+    codesign --verify --strict "$stage/SnapRust.app"
+}
+
+# Stage on the destination volume so publication uses a rename. If interrupted
+# between renames, restore the previous bundle. Never delete the sole copy.
+cleanup() {
+    if [[ -d "$stage/old.app" && ! -e "$output" ]]; then
+        mv "$stage/old.app" "$output" || return 1
+    fi
+    rm -rf "$stage"
+}
+
+check_destination
+cargo build -p snaprust --locked --release
+mkdir -p "$destination"
+stage="$(mktemp -d "$destination/.snaprust-build.XXXXXX")"
+trap cleanup EXIT
+build_bundle
+check_destination
+if [[ -d "$output" ]]; then
+    mv "$output" "$stage/old.app"
+fi
+mv "$stage/SnapRust.app" "$output"
+echo "$output"

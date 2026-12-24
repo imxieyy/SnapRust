@@ -1,0 +1,351 @@
+//! Draw the frozen screen, selection and transient controls in that order.
+//! The export path composites annotations separately, without editor controls.
+
+mod magnifier;
+mod toolbar;
+
+use super::{Action, Editor, EditorState, StartMode};
+use crate::{
+    paint::{Rect, Tool},
+    selection::{self, Pos},
+    ui::{ACCENT, WHITE},
+};
+use gpui::{
+    Bounds, Context, CursorStyle, Div, FontWeight, MouseButton, ObjectFit, Point, Size, Window,
+    div, img, point, prelude::*, px, rgb, rgba, size,
+};
+
+const EDGE: u32 = 0x60CCFF;
+const LABEL: u32 = 0xF2F3F5;
+const DARK: u32 = 0x28292CF9;
+const HANDLE_SIDE: f32 = 8.;
+const SCREEN_MARGIN: f32 = 6.;
+
+/// Viewport dimensions are logical points. Input rectangles and pointer
+/// locations stay in screenshot pixels until they reach this boundary.
+pub(super) struct Viewport {
+    size: Size<f32>,
+    pub(super) scale: [f32; 2],
+    pub(super) origin: Point<f32>,
+}
+
+impl Viewport {
+    fn new(size: Size<f32>, [width, height]: Pos, fit_file: bool) -> Self {
+        let sx = width as f32 / size.width.max(1.);
+        let sy = height as f32 / size.height.max(1.);
+        // A screen overlay maps each display axis exactly. File windows
+        // can be wider than the picture so that the toolbar still fits.
+        if !fit_file {
+            return Self {
+                size,
+                scale: [sx, sy],
+                origin: point(0., 0.),
+            };
+        }
+        let ratio = sx.max(sy);
+        let origin = point(
+            (size.width - width as f32 / ratio) * 0.5,
+            (size.height - height as f32 / ratio) * 0.5,
+        );
+        Self {
+            size,
+            scale: [ratio; 2],
+            origin,
+        }
+    }
+
+    pub(super) fn image_point(&self, at: Point<f32>) -> Point<f32> {
+        point(
+            (at.x - self.origin.x) * self.scale[0],
+            (at.y - self.origin.y) * self.scale[1],
+        )
+    }
+
+    pub(super) fn inside_canvas(&self, at: Point<f32>, margin: f32) -> bool {
+        at.x >= self.origin.x - margin
+            && at.x <= self.size.width - self.origin.x + margin
+            && at.y >= self.origin.y - margin
+            && at.y <= self.size.height - self.origin.y + margin
+    }
+
+    fn position(&self, [x, y]: Pos) -> Point<f32> {
+        self.origin + point(x as f32 / self.scale[0], y as f32 / self.scale[1])
+    }
+
+    fn bounds(&self, [x, y, width, height]: Rect) -> Bounds<f32> {
+        Bounds::new(
+            self.position([x, y]),
+            size(width as f32 / self.scale[0], height as f32 / self.scale[1]),
+        )
+    }
+
+    fn floating_x(&self, x: f32, width: f32) -> f32 {
+        let rightmost = (self.size.width - width - SCREEN_MARGIN).max(SCREEN_MARGIN);
+        x.clamp(SCREEN_MARGIN, rightmost)
+    }
+}
+
+fn area(x: f32, y: f32, width: f32, height: f32) -> Div {
+    div()
+        .absolute()
+        .left(px(x))
+        .top(px(y))
+        .w(px(width.max(0.)))
+        .h(px(height.max(0.)))
+}
+
+fn hud() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgba(DARK))
+        .text_color(rgb(WHITE))
+        .text_size(px(12.))
+        .line_height(px(17.))
+        .rounded(px(9.))
+        .shadow_md()
+        .border_1()
+        .border_color(rgba(0xffffff24))
+}
+
+fn prompt(text: &str) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .top(px(42.))
+        .flex()
+        .justify_center()
+        .child(hud().px(px(14.)).py(px(8.)).child(text.to_owned()))
+}
+
+fn shade_outside(mut view: Div, bounds: Bounds<f32>, screen: Size<f32>) -> Div {
+    let x = bounds.left();
+    let y = bounds.top();
+    let height = bounds.size.height;
+    for [left, top, width, height] in [
+        [0., 0., screen.width, y],
+        [
+            0.,
+            bounds.bottom(),
+            screen.width,
+            screen.height - y - height,
+        ],
+        [0., y, x, height],
+        [
+            bounds.right(),
+            y,
+            screen.width - x - bounds.size.width,
+            height,
+        ],
+    ] {
+        if width > 0. && height > 0. {
+            view = view.child(area(left, top, width, height).bg(rgba(0x060d2099)));
+        }
+    }
+    view
+}
+
+fn dimensions(crop: Rect, bounds: Bounds<f32>, viewport: &Viewport) -> Div {
+    let [_, _, width, height] = crop;
+    let top = if bounds.top() >= 34. {
+        bounds.top() - 31.
+    } else {
+        bounds.top() + 8.
+    };
+    hud()
+        .absolute()
+        .left(px(viewport.floating_x(bounds.left(), 117.)))
+        .top(px(top))
+        .h(px(24.))
+        .px(px(9.))
+        .rounded(px(6.))
+        .font_weight(FontWeight::MEDIUM)
+        .child(format!("{width} × {height}"))
+}
+
+impl Editor {
+    pub(super) fn viewport(&self, window: &Window) -> Viewport {
+        Viewport::new(
+            window.viewport_size().map(|length| length.as_f32()),
+            self.size(),
+            self.capture.is_file(),
+        )
+    }
+
+    pub(super) fn cursor(&self, window: &Window) -> CursorStyle {
+        if self.reader.is_some() {
+            return CursorStyle::IBeam;
+        }
+        if let Some(handle) = self.handle(window) {
+            use selection::Handle::*;
+            return match handle {
+                TopLeft | BottomRight => CursorStyle::ResizeUpLeftDownRight,
+                TopRight | BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+                Top | Bottom => CursorStyle::ResizeUpDown,
+                Left | Right => CursorStyle::ResizeLeftRight,
+            };
+        }
+        if !self
+            .crop
+            .is_some_and(|r| selection::contains(r, self.pointer))
+        {
+            return CursorStyle::Crosshair;
+        }
+        match self.tool {
+            Tool::Text => CursorStyle::IBeam,
+            Tool::Select if self.drag.is_some() => CursorStyle::ClosedHand,
+            Tool::Select => CursorStyle::OpenHand,
+            _ => CursorStyle::Crosshair,
+        }
+    }
+
+    fn screen_layer(&self, window: &Window, viewport: &Viewport, cx: &Context<Self>) -> Div {
+        div()
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .track_focus(&self.focus)
+            .cursor(self.cursor(window))
+            .on_key_down(cx.listener(Self::key_down))
+            .on_mouse_move(cx.listener(Self::mouse_moved))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| this.action(Action::Close, window, cx)),
+            )
+            .when_some(self.capture.image.texture(), |layer, texture| {
+                let frame = viewport.bounds(self.capture.image.bounds());
+                layer.child(
+                    img(texture)
+                        .absolute()
+                        .left(px(frame.left()))
+                        .top(px(frame.top()))
+                        .w(px(frame.size.width))
+                        .h(px(frame.size.height))
+                        .object_fit(ObjectFit::Fill),
+                )
+            })
+    }
+
+    fn selection_layer(
+        &self,
+        mut view: Div,
+        crop: Rect,
+        bounds: Bounds<f32>,
+        viewport: &Viewport,
+    ) -> Div {
+        let size = bounds.size;
+        if let Some(preview) = &self.preview {
+            let patch = viewport.bounds(preview.bounds);
+            view = view.child(
+                img(preview.texture.clone())
+                    .absolute()
+                    .left(px(patch.left()))
+                    .top(px(patch.top()))
+                    .w(px(patch.size.width))
+                    .h(px(patch.size.height))
+                    .object_fit(ObjectFit::Fill),
+            );
+        }
+        view = shade_outside(view, bounds, viewport.size).child(
+            area(bounds.left(), bounds.top(), size.width, size.height)
+                .border_1()
+                .border_color(rgb(EDGE)),
+        );
+        if let Some(reader) = &self.reader {
+            for rect in &reader.highlights {
+                let line = viewport.bounds(*rect);
+                view = view.child(
+                    area(line.left(), line.top(), line.size.width, line.size.height)
+                        .bg(rgba(0x318CFF66)),
+                );
+            }
+            return view;
+        }
+        if self.crop.is_some() && self.draft.is_none() {
+            for (_, handle) in selection::handles(crop) {
+                let center = viewport.position(handle);
+                view = view.child(
+                    area(
+                        center.x - HANDLE_SIDE / 2.,
+                        center.y - HANDLE_SIDE / 2.,
+                        HANDLE_SIDE,
+                        HANDLE_SIDE,
+                    )
+                    .bg(rgb(WHITE))
+                    .rounded(px(2.))
+                    .border_1()
+                    .border_color(rgb(ACCENT)),
+                );
+            }
+        }
+        view.child(dimensions(crop, bounds, viewport))
+    }
+}
+
+impl Render for Editor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_preview(window);
+        let viewport = self.viewport(window);
+        let screen = self.screen_layer(window, &viewport, cx);
+        if self.mode == StartMode::Color {
+            // The picker must show original colors without selection tint.
+            return screen
+                .child(self.magnifier(&viewport))
+                .when(!self.notice.is_empty(), |view| {
+                    view.child(prompt(&self.notice))
+                });
+        }
+
+        let crop = self.selection_or_target();
+        let bounds = viewport.bounds(crop);
+        let choosing = self.crop.is_none() || self.drag.is_some();
+        let mut view = self.selection_layer(screen, crop, bounds, &viewport);
+        if !choosing && self.draft.is_none() && self.state == EditorState::Ready {
+            view = view.child(self.toolbar(bounds, &viewport, cx));
+        }
+        if !self.notice.is_empty() {
+            view = view.child(prompt(&self.notice));
+        }
+        if choosing
+            && self.state == EditorState::Ready
+            && selection::contains(self.capture.image.bounds(), self.pointer)
+        {
+            view = view.child(self.magnifier(&viewport));
+        }
+        view
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tall_and_wide_files_preserve_aspect_and_pointer_coordinates() {
+        for pixels in [[500, 5000], [5000, 500]] {
+            let screen = Viewport::new(size(600., 400.), pixels, true);
+            let center = [pixels[0] / 2, pixels[1] / 2];
+            assert_eq!(screen.position(center), point(300., 200.));
+            assert_eq!(
+                screen.image_point(point(300., 200.)).map(f32::round),
+                point(center[0] as f32, center[1] as f32)
+            );
+            assert!(!screen.inside_canvas(point(4., 4.), 6.));
+            assert_eq!(screen.scale[0], screen.scale[1]);
+        }
+    }
+
+    #[test]
+    fn overlays_convert_each_axis_independently() {
+        let viewport = Viewport::new(size(500., 480.), [1000, 720], false);
+        let bounds = viewport.bounds([10, 21, 210, 150]);
+        assert_eq!(bounds.origin, point(5., 14.));
+        assert_eq!(bounds.size, size(105., 100.));
+        assert_eq!(viewport.position([220, 171]), bounds.bottom_right());
+    }
+}

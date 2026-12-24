@@ -1,0 +1,162 @@
+//! Assertions that need access to the editor's private state. Compiled
+//! only by the offscreen regression runner.
+use super::*;
+use crate::events::EditorReply;
+
+impl Editor {
+    pub fn check_region(&mut self, crop: Rect, window: &mut Window, cx: &mut Context<Self>) {
+        assert_eq!(self.crop, Some(crop));
+        assert_ne!(crop, self.full());
+        assert!(self.can_edit());
+        assert_eq!(self.capture.place(crop), [224., 105., 672., 420.]);
+
+        // Shrinking needs no native capture. A later failed expansion must
+        // revert to this smaller selection and ignore other sessions.
+        let smaller = [425, 211, 950, 600];
+        self.crop = Some(smaller);
+        self.finish_crop_change();
+        assert!(self.can_edit());
+        self.crop = Some(self.full());
+        self.state = EditorState::Recapturing;
+        self.receive(self.session + 1, EditorReply::Recaptured(None), window, cx);
+        assert!(self.state == EditorState::Recapturing);
+        self.receive(self.session, EditorReply::Recaptured(None), window, cx);
+        assert!(self.can_edit());
+        assert_eq!(self.crop, Some(smaller));
+        self.crop = Some(crop);
+        self.finish_crop_change();
+    }
+
+    pub fn sample(&mut self, selected: bool) {
+        self.pointer = [540, 350];
+        let crop = self.target();
+        assert_eq!(crop, [384, 180, 1152, 720]);
+        if selected {
+            self.crop = Some(crop);
+            self.tool = Tool::Rectangle;
+            self.annotations.commit(vec![Mark {
+                tool: Tool::Rectangle,
+                points: vec![[440., 641.], [628., 717.]],
+                color: [255, 81, 71],
+                width: 6.,
+                text: String::new(),
+            }]);
+            self.cover_boxes(vec![[430, 589, 285, 72]]);
+            let after = self.flattened(crop);
+            self.annotations.undo();
+            assert_ne!(*self.flattened(crop), *after);
+            self.annotations.redo();
+            assert_eq!(*self.flattened(crop), *after);
+            self.notice.clear();
+            self.invalidate_selection();
+        }
+    }
+
+    pub fn check_start(&self, mode: StartMode) {
+        assert!(self.state == EditorState::Ready);
+        assert!(self.notice.is_empty());
+        assert!(self.drag.is_none() && self.annotations.marks().is_empty());
+        if mode == StartMode::Full {
+            assert_eq!(self.crop, Some(self.full()));
+            assert_eq!(self.mode, StartMode::Select);
+        } else {
+            assert_eq!(self.crop, None);
+            assert_eq!(self.mode, mode);
+        }
+    }
+
+    pub fn check_annotation_tool(&self) {
+        assert_eq!(self.mode, StartMode::Select);
+        assert_eq!(self.tool, Tool::Text);
+        assert_eq!(self.crop, Some([384, 180, 1152, 720]));
+    }
+
+    pub fn check_text_input(&self) {
+        self.check_annotation_tool();
+        assert!(self.pending_text.is_some() && !self.can_edit());
+        assert!(self.annotations.marks().is_empty());
+    }
+
+    pub fn check_text_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The rectangle button was pressed while AppKit still owned the draft.
+        assert!(self.can_edit());
+        assert_eq!(self.tool, Tool::Rectangle);
+        let crop = self.crop.unwrap();
+        assert!(self.ocr.get(crop).is_none());
+        let marks = self.annotations.marks();
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].text, "SnapRust 截图\n第二行");
+        let result = self.flattened(crop);
+        self.action(Action::Undo, window, cx);
+        assert_ne!(*result, *self.flattened(crop));
+        self.action(Action::Redo, window, cx);
+        assert_eq!(*result, *self.flattened(crop));
+    }
+
+    pub fn cache_before_text(&mut self) {
+        self.ocr.remember(self.crop.unwrap(), "original");
+    }
+
+    pub fn check_highlights(&self) {
+        let reader = self.reader.as_ref().expect("reading mode");
+        assert!(
+            !reader.highlights.is_empty(),
+            "no highlights at {:?}, {}",
+            self.pointer,
+            self.notice
+        );
+    }
+
+    pub fn check_reading(&self) {
+        assert!(self.reader.is_some() && self.state == EditorState::Ready);
+        assert_eq!(self.crop, Some([384, 180, 1152, 720]));
+    }
+
+    pub fn cancel_reading_before_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.action(
+            Action::Recognize(crate::events::RecognitionKind::Text),
+            window,
+            cx,
+        );
+        self.check_reading();
+        self.action(Action::Close, window, cx);
+        self.check_reading_cancelled();
+    }
+
+    pub fn check_reading_cancelled(&self) {
+        assert!(self.reader.is_none() && self.notice.is_empty() && self.can_edit());
+        assert_eq!(self.crop, Some([384, 180, 1152, 720]));
+    }
+
+    pub fn check_recognizing(&self, expected_crop: Rect) {
+        assert_eq!(self.crop, Some(expected_crop));
+        assert_eq!(self.mode, StartMode::Select);
+        assert!(self.state == EditorState::Recognizing);
+    }
+
+    pub fn check_cached_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let crop = self.crop.unwrap();
+        let text = self.ocr.get(crop).expect("missing OCR result");
+        assert!(text.contains("青岛"));
+        self.select_all_text(window, cx);
+        assert!(
+            self.state == EditorState::Dialog,
+            "second OCR should skip Vision"
+        );
+    }
+
+    pub fn check_cache_cleared(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let crop = self.crop.unwrap();
+        self.cover_boxes(vec![[5, 10, 45, 20]]);
+        assert!(self.ocr.get(crop).is_none());
+        self.action(Action::Undo, window, cx);
+        assert!(self.ocr.get(crop).is_none());
+    }
+
+    pub fn check_interaction(&self) {
+        assert_eq!(self.crop, Some([384, 180, 1152, 720]));
+        assert_eq!(self.tool, Tool::Brush);
+        assert_eq!(self.annotations.marks().len(), 1);
+        assert!(!self.more);
+    }
+}
