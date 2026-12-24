@@ -5,7 +5,6 @@ use gpui::Modifiers;
 
 const MAC: bool = cfg!(target_os = "macos");
 
-#[cfg(any(test, target_os = "macos"))]
 pub(crate) const CAPTURE: &str = "ctrl-1";
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) const CAPTURE_FALLBACK: &str = "ctrl-alt-2";

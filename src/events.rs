@@ -67,6 +67,8 @@ pub enum Shortcut {
 }
 
 pub enum EditorReply {
+    #[cfg(windows)]
+    SaveAnnotation(String),
     #[cfg(target_os = "macos")]
     ScreenLost,
     Recaptured(Option<Capture>),
@@ -83,11 +85,40 @@ pub enum EditorReply {
 /// reject a delayed result without cancelling the entire editor session.
 pub type SessionId = u64;
 
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowsCommand {
+    Select,
+    Full,
+    Ocr,
+    PinClipboard,
+    TogglePins,
+    ClosePins,
+    PinsClosed,
+    Settings,
+    Open,
+    Quit,
+    DisplaysChanged,
+}
+
 pub enum Event {
+    #[cfg(windows)]
+    Session(u32, crate::platform::windows::session::Signal),
+    #[cfg(windows)]
+    SessionBindings(String),
     #[cfg(target_os = "macos")]
     Command(Command),
-    #[cfg(target_os = "macos")]
     Captured(Option<Capture>),
+    #[cfg(windows)]
+    Windows(WindowsCommand),
+    #[cfg(windows)]
+    ShowResult(SessionId, crate::platform::DialogKind, String),
+    #[cfg(windows)]
+    Pin(Picture),
+    #[cfg(windows)]
+    PinExported(u64, Result<Export, String>),
+    #[cfg(windows)]
+    Frame(crate::platform::windows::FrameRequest),
     Editor {
         session: SessionId,
         reply: EditorReply,

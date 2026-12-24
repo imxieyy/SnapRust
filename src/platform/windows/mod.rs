@@ -1,26 +1,51 @@
-//! Windows development host. Open a local PNG to exercise the shared editor
-//! and export pipeline without requiring a capture device or a global hook.
+//! Native Windows services. Only the interactive tray host installs a hotkey.
 mod clipboard;
+mod dialogs;
 mod icons;
-pub(crate) use clipboard::{clipboard_version, copy_png, copy_text};
+mod overlay;
+mod picker;
+pub(crate) mod pin;
+mod pixels;
+mod recognition;
+mod screen;
+pub(crate) mod session;
+mod settings;
+pub(crate) use settings::reload;
+mod text;
+#[cfg(test)]
+pub(crate) use text::commit_test_line;
+mod tray;
+pub(crate) use clipboard::{
+    Export, clipboard_version, copy_text, copy_text_at, encode, finish_export, read_image,
+};
+#[cfg(test)]
+pub(crate) use dialogs::show_live_result;
+pub(crate) use dialogs::{show_result, show_settings};
 pub(crate) use icons::icon;
+pub(crate) use overlay::{focus_editor, hide_editor, show_editor};
+pub(crate) use picker::cancel as cancel_picker;
+#[cfg(test)]
+pub(crate) use screen::check_live_document;
+use screen::picked;
+pub(crate) use screen::{FrameRequest, Monitor};
+pub(crate) use tray::{Tray, remember};
 
 use super::{DialogKind, EditorServices};
 use crate::events::{self, DialogResult, EditorReply, SessionId};
 use gpui::{App, Window};
 use std::path::Path;
 use windows_sys::{
-    Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW},
+    Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MB_TOPMOST, MessageBoxW},
     core::w,
 };
 
 pub(crate) const SERVICES: EditorServices = EditorServices {
-    text: None,
-    recognition: None,
-    pin: None,
-    capture: None,
+    text: Some(text::SERVICE),
+    recognition: Some(recognition::SERVICE),
+    pin: Some(pin::pin),
+    capture: Some(screen::request),
     mount: None,
-    preferences: None,
+    preferences: Some(settings::SERVICE),
 };
 
 pub(crate) fn message(text: &str) {
@@ -31,18 +56,29 @@ pub(crate) fn message(text: &str) {
             std::ptr::null_mut(),
             wide.as_ptr(),
             w!("SnapRust"),
-            MB_ICONINFORMATION | MB_OK,
+            MB_ICONINFORMATION | MB_OK | MB_TOPMOST,
         )
     };
 }
 
-pub(crate) fn run() {
-    gpui_platform::application().run(crate::app::run);
+pub(crate) fn application() -> gpui::Application {
+    screen::enable_per_monitor_dpi();
+    // The native tray and picker do not need a D3D device or vsync thread.
+    gpui_platform::application().with_windowing(gpui::WindowingRequest::Headless)
 }
 
-pub(crate) fn dialog(_: &Window, session: SessionId, kind: DialogKind, _: &str, cx: &mut App) {
+pub(crate) fn run() {
+    if std::env::args_os().nth(1).is_none() {
+        screen::enable_per_monitor_dpi();
+        gpui_platform::headless().run(session::resident);
+    } else {
+        application().run(crate::app::run);
+    }
+}
+
+pub(crate) fn dialog(_: &Window, session: SessionId, kind: DialogKind, text: &str, cx: &mut App) {
     if kind != DialogKind::Save {
-        events::reply(session, EditorReply::Dialog(DialogResult::Cancelled));
+        events::send(events::Event::ShowResult(session, kind, text.to_owned()));
         return;
     }
     let choice = cx.prompt_for_new_path(Path::new(""), Some("SnapRust.png"));

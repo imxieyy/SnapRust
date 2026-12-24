@@ -62,6 +62,16 @@ impl Reader {
         }
     }
 
+    // Leaving selection mode invalidates all drag replies. Only the pixels
+    // for this exact crop can be transferred to a full-text request.
+    fn into_composite(self, crop: Rect) -> Option<Picture> {
+        if self.crop == crop {
+            self.composite
+        } else {
+            None
+        }
+    }
+
     fn begin_drag(&mut self, anchor: Pos, image: &FrozenFrame) {
         // A new drag supersedes the previous selection, but it still needs
         // the original layout request while text positions are pending.
@@ -88,7 +98,7 @@ impl Reader {
         let (Some(start), Some(layout)) = (self.anchor, &self.layout) else {
             return;
         };
-        self.highlights = layout.select(start, end);
+        layout.select_into(start, end, &mut self.highlights);
         if self.highlights.is_empty()
             && let Some(line) =
                 reading::missed_line(|x, y| self.pixel(image, x, y).0, self.crop, start, end)
@@ -122,19 +132,23 @@ impl Reader {
             Some(version) if version != platform::clipboard_version() => {
                 concat!("剪贴板已变化，请再次按 ", primary_label!("C"))
             }
-            Some(_) => self.copy(),
+            Some(version) => self.copy_at(version),
         }
     }
 
     fn copy(&mut self) -> &'static str {
+        self.copy_at(platform::clipboard_version())
+    }
+
+    fn copy_at(&mut self, version: i64) -> &'static str {
         if let Some(text) = &self.text {
-            if platform::copy_text(text) {
+            if platform::copy_text_at(text, version) {
                 "已复制所选文字"
             } else {
                 "剪贴板写入失败，请重试"
             }
         } else if self.anchor.is_some() && self.pending_request.is_some() {
-            self.pending_copy_version = Some(platform::clipboard_version());
+            self.pending_copy_version = Some(version);
             "识别完成后将复制所选文字"
         } else {
             HINT
@@ -143,19 +157,41 @@ impl Reader {
 }
 
 impl Editor {
+    // Geometry detection and full OCR must see the same redactions. End the
+    // previous drag before dispatch, even when reading the original frame.
+    fn take_recognition_composite(&mut self, crop: Rect) -> Option<Picture> {
+        let reader = self.reader.take();
+        if self.annotations.marks().is_empty() {
+            return None;
+        }
+        reader
+            .and_then(|reader| reader.into_composite(crop))
+            .or_else(|| Some(self.flattened(crop)))
+    }
+
+    // Only layout detection needs to retain the composite for later drags.
+    pub(super) fn recognize_crop(
+        &mut self,
+        crop: Rect,
+        kind: RecognitionKind,
+        token: SessionId,
+    ) -> Option<Picture> {
+        let composite = self.take_recognition_composite(crop);
+        if let Some(marked) = &composite {
+            platform::recognize(marked, kind, token);
+        } else {
+            platform::recognize_region(&self.capture.image, crop, kind, token);
+        }
+        composite
+    }
+
     pub(super) fn begin_reading(&mut self) {
         let crop = self.selection_or_target();
         self.crop = Some(crop);
         let token = request_id();
         let mut reader = Reader::new(crop, token);
         self.notice = HINT.into();
-        if self.annotations.marks().is_empty() {
-            platform::recognize_region(&self.capture.image, crop, RecognitionKind::Layout, token);
-        } else {
-            let marked = self.flattened(crop);
-            platform::recognize(&marked, RecognitionKind::Layout, token);
-            reader.composite = Some(marked);
-        }
+        reader.composite = self.recognize_crop(crop, RecognitionKind::Layout, token);
         self.reader = Some(reader);
     }
 
@@ -202,7 +238,6 @@ impl Editor {
     }
 
     pub(crate) fn select_all_text(&mut self, window: &gpui::Window, cx: &mut Context<Self>) {
-        self.reader = None;
         self.notice.clear();
         self.recognize(RecognitionKind::Text, window, cx);
     }
@@ -309,6 +344,32 @@ fn selected_image(strips: &[Rect], pixel: impl Fn(u32, u32) -> Rgba<u8>) -> Rgba
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    impl Editor {
+        // Run inside the synthetic native editor test, without dispatching
+        // OCR or touching the system clipboard.
+        pub(crate) fn check_reader_redaction(&mut self, cx: &mut Context<Self>) {
+            let crop = self.crop.unwrap();
+            assert!(self.take_recognition_composite(crop).is_none());
+            let old = request_id();
+            self.reader = Some(Reader::new(crop, old));
+            self.ocr.remember(crop, "old");
+            self.cover_boxes(vec![[8, 8, 32, 24]]);
+            assert!(self.reader.is_none() && self.ocr.get(crop).is_none());
+
+            let mut reader = Reader::new(crop, request_id());
+            let marked = self.take_recognition_composite(crop).unwrap();
+            assert_eq!(marked[(12, 12)].0, [20, 25, 38, 255]);
+            reader.composite = Some(marked.clone());
+            self.reader = Some(reader);
+            self.reading_reply(old, Ok(Recognition::Text("late".into())), cx);
+            assert!(self.reader.as_ref().unwrap().text.is_none());
+            let selected = self.take_recognition_composite(crop).unwrap();
+            assert!(Arc::ptr_eq(&selected, &marked));
+            assert!(self.reader.is_none());
+        }
+    }
+
     #[test]
     fn only_selected_strips_reach_vision() {
         let result = selected_image(&[[15, 2, 20, 4], [5, 10, 15, 4]], |_, _| {
@@ -333,6 +394,28 @@ mod tests {
         )));
         let output = selected_image(&[[8, 4, 2, 2]], |x, y| reader.pixel(&source, x, y));
         assert_eq!(output[(6, 6)].0, [20, 25, 38, 255]);
+    }
+
+    #[test]
+    fn select_all_reuses_only_the_original_annotated_crop() {
+        let crop = [3, 2, 8, 5];
+        let marked = Arc::new(RgbaImage::new(8, 5));
+        let reader = || {
+            let mut reader = Reader::new(crop, request_id());
+            reader.composite = Some(marked.clone());
+            reader
+        };
+        assert!(Arc::ptr_eq(
+            &reader().into_composite(crop).unwrap(),
+            &marked
+        ));
+        assert!(reader().into_composite([4, 2, 8, 5]).is_none());
+        assert!(reader().into_composite([3, 2, 7, 5]).is_none());
+        assert!(
+            Reader::new(crop, request_id())
+                .into_composite(crop)
+                .is_none()
+        );
     }
 
     #[test]

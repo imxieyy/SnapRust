@@ -8,6 +8,13 @@ pub fn contains([x, y, w, h]: Rect, [u, v]: Pos) -> bool {
     u >= x && u < x + w && v >= y && v < y + h
 }
 
+/// A capture or pixel read requires a nonempty rectangle wholly inside the
+/// local image. Compare the remaining spans so even extreme inputs cannot wrap.
+#[inline]
+pub const fn fits_inside([x, y, w, h]: Rect, [width, height]: Pos) -> bool {
+    w > 0 && h > 0 && w <= width.saturating_sub(x) && h <= height.saturating_sub(y)
+}
+
 pub fn fit([x, y, w, h]: Rect, [width, height]: Pos) -> Rect {
     let x = x.min(width - 1);
     let y = y.min(height - 1);
@@ -102,6 +109,39 @@ impl Handle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_edges_are_valid_but_empty_or_partial_reads_are_rejected() {
+        let size = [80, 60];
+        assert!(fits_inside([0, 0, 80, 60], size));
+        assert!(fits_inside([79, 59, 1, 1], size));
+        assert!(fits_inside([0, 0, 1, 1], [1, 1]));
+        for rect in [
+            [0, 0, 0, 1],
+            [0, 0, 1, 0],
+            [80, 59, 1, 1],
+            [79, 60, 1, 1],
+            [79, 59, 2, 1],
+            [79, 59, 1, 2],
+        ] {
+            assert!(!fits_inside(rect, size));
+        }
+        assert!(!fits_inside([0, 0, 1, 1], [0, 0]));
+    }
+
+    #[test]
+    fn overflowing_edges_never_wrap_into_the_image() {
+        let max = u32::MAX;
+        assert!(fits_inside([max - 1, max - 1, 1, 1], [max, max]));
+        for rect in [
+            [max, 0, 1, 1],
+            [0, max, 1, 1],
+            [1, 0, max, 1],
+            [0, 1, 1, max],
+        ] {
+            assert!(!fits_inside(rect, [max, max]));
+        }
+    }
 
     #[test]
     fn reverse_and_edges() {

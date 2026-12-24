@@ -6,6 +6,8 @@ mod identity;
 #[cfg(windows)]
 #[path = "output/windows.rs"]
 mod identity;
+#[cfg(all(test, windows))]
+mod measure;
 
 use identity::FileIdentity;
 use image::{RgbaImage, codecs::png::PngEncoder};

@@ -148,6 +148,33 @@ impl Editor {
         !matches!(self.state, EditorState::Dialog | EditorState::Export)
     }
 
+    #[cfg(all(test, windows))]
+    pub(crate) fn finish_with_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.action(Action::Pin, window, cx);
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn live_crop(&mut self, crop: Rect, cx: &mut Context<Self>) -> bool {
+        if !self.can_edit() || self.capture.image.local_rect(crop).is_none() {
+            return false;
+        }
+        self.crop = Some(crop);
+        self.finish_crop_change();
+        cx.notify();
+        true
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn test_composite(&self, expected_text: &str) -> Picture {
+        assert!(self.pending_text.is_none());
+        assert_eq!(self.annotations.marks().len(), 1);
+        assert!(
+            self.annotations.marks()[0].text == expected_text,
+            "unexpected committed annotation"
+        );
+        self.flattened(self.crop.unwrap())
+    }
+
     fn scale(&self, window: &Window) -> [f32; 2] {
         self.viewport(window).scale
     }
@@ -202,6 +229,7 @@ impl Editor {
     // Both the preview and OCR describe the current selection's pixels.
     // A crop, edit or undo invalidates them together, before the next frame.
     fn invalidate_selection(&mut self) {
+        self.reader = None;
         self.ocr.clear();
         self.needs_preview = true;
     }

@@ -1,6 +1,7 @@
 //! Application lifetime and window routing. A capture is either pending,
 //! open in an editor, or finished. Floating pins have a separate AppKit lifetime.
 
+use super::{ScreenRequest, current, overlay_options};
 use crate::{
     capture::Capture,
     events::{self, Command, DialogResult, EditorReply, Event, Recognition, SessionId},
@@ -9,10 +10,7 @@ use crate::{
     ui::editor::{Editor, StartMode},
     ui::home::{self, Home},
 };
-use gpui::{
-    App, AsyncApp, Bounds, DisplayId, WindowBounds, WindowHandle, WindowKind, WindowOptions, point,
-    px, size,
-};
+use gpui::{App, AsyncApp, WindowOptions};
 
 pub fn run(cx: &mut App) {
     let events = events::channel();
@@ -41,31 +39,6 @@ pub fn run(cx: &mut App) {
     .detach();
 }
 
-// Only one request can own the screen. Standalone OCR opens a native
-// region picker and result panel without creating a GPUI editor.
-#[derive(Default)]
-enum ScreenRequest {
-    #[default]
-    Idle,
-    Capture(StartMode),
-    StandaloneOcr {
-        session: SessionId,
-        display: platform::ScreenId,
-    },
-}
-
-impl ScreenRequest {
-    // Consume success and failure alike. A late capture callback cannot
-    // clear a newer standalone OCR request.
-    fn take_capture_mode(&mut self) -> Option<StartMode> {
-        let Self::Capture(mode) = *self else {
-            return None;
-        };
-        *self = Self::Idle;
-        Some(mode)
-    }
-}
-
 #[derive(Default)]
 struct SnapRust {
     history: History,
@@ -75,12 +48,7 @@ struct SnapRust {
 
 impl SnapRust {
     fn route_reply(&mut self, session: SessionId, reply: EditorReply, cx: &mut App) {
-        if let ScreenRequest::StandaloneOcr {
-            session: token,
-            display,
-        } = self.request
-            && session == token
-        {
+        if let Some(display) = self.request.ocr_display(session) {
             self.standalone_ocr_reply(reply, display);
             return;
         }
@@ -197,10 +165,6 @@ impl SnapRust {
     }
 }
 
-fn current<T: 'static>(cx: &App) -> Option<WindowHandle<T>> {
-    cx.windows().iter().find_map(|w| w.downcast::<T>())
-}
-
 fn close_home(cx: &mut App) {
     if let Some(home) = current::<Home>(cx) {
         let _ = home.update(cx, |_, window, _| window.remove_window());
@@ -218,51 +182,6 @@ fn close_editor_if_display_changed(cx: &mut App) {
     }
 }
 
-// Start hidden. AppKit places the borderless overlay on the captured
-// display after GPUI releases its window borrow.
 pub(crate) fn editor_options(shot: &Capture) -> WindowOptions {
-    let [width, height] = shot.points;
-    let bounds = Bounds::new(
-        point(px(0.), px(0.)),
-        size(px(width as f32), px(height as f32)),
-    );
-    WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        display_id: Some(DisplayId::new(shot.display.into())),
-        window_background: gpui::WindowBackgroundAppearance::Transparent,
-        titlebar: None,
-        show: false,
-        focus: false,
-        kind: WindowKind::PopUp,
-        is_resizable: false,
-        is_minimizable: false,
-        is_movable: false,
-        ..WindowOptions::default()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn capture_callbacks_consume_only_the_pending_capture() {
-        let mut request = ScreenRequest::Capture(StartMode::Pin);
-        assert_eq!(request.take_capture_mode(), Some(StartMode::Pin));
-        assert!(matches!(request, ScreenRequest::Idle));
-        assert_eq!(request.take_capture_mode(), None);
-
-        request = ScreenRequest::StandaloneOcr {
-            session: 7,
-            display: 2,
-        };
-        assert_eq!(request.take_capture_mode(), None);
-        assert!(matches!(
-            request,
-            ScreenRequest::StandaloneOcr {
-                session: 7,
-                display: 2
-            }
-        ));
-    }
+    overlay_options(shot.display.into(), [0., 0.], shot.points)
 }

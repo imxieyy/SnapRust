@@ -54,6 +54,12 @@ impl Editor {
         }
         self.state = EditorState::Ready;
         match reply {
+            #[cfg(windows)]
+            EditorReply::SaveAnnotation(text) => {
+                self.focus.focus(window, cx);
+                self.finish_text(text, window, cx);
+                self.action(super::Action::Save, window, cx);
+            }
             EditorReply::Recaptured(shot) => self.finish_recapture(shot, window),
             #[cfg(target_os = "macos")]
             EditorReply::ScreenLost => {
@@ -99,12 +105,13 @@ impl Editor {
     ) {
         match result {
             Err(message) => self.notice = message,
-            Ok(Export::Clipboard { png, version }) if !platform::copy_png(&png, version) => {
-                self.notice = "剪贴板已变化或无法写入，请重试或另存为文件".into();
-            }
-            Ok(_) => {
-                events::send(Event::Remember(image));
-                window.remove_window();
+            Ok(result) => {
+                if platform::finish_export(result, window) {
+                    events::send(Event::Remember(image));
+                    window.remove_window();
+                } else {
+                    self.notice = "剪贴板已变化或无法写入，请重试或另存为文件".into();
+                }
             }
         }
     }
@@ -136,6 +143,7 @@ impl Editor {
         if kind == RecognitionKind::Text
             && let Some(text) = self.ocr.get(crop)
         {
+            self.reader = None;
             self.state = EditorState::Dialog;
             platform::dialog(window, self.session, DialogKind::Ocr, text, cx);
             return;
@@ -143,11 +151,7 @@ impl Editor {
 
         self.state = EditorState::Recognizing;
         self.notice = "正在本机识别…".into();
-        if self.annotations.marks().is_empty() {
-            platform::recognize_region(&self.capture.image, crop, kind, self.session);
-        } else {
-            platform::recognize(&self.flattened(crop), kind, self.session);
-        }
+        self.recognize_crop(crop, kind, self.session);
         // Keep fast requests quiet. Dropping this task cancels the one-shot
         // hint on completion or when the user closes the editor.
         self.recognition_hint = Some(cx.spawn(async move |editor, cx| {

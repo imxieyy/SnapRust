@@ -6,7 +6,7 @@
 cargo test --locked -p snaprust-core
 ```
 
-在 macOS 上也可以用 `./scripts/check.sh --core` 检查核心库的格式、测试和 Clippy。Windows 使用 MSVC 和 Windows SDK，在开发者 PowerShell 中执行 `.\scripts\check-windows.ps1`。当前可测试文件编辑，详细步骤见 [Windows 开发预览](docs/windows.md)。以下窗口和性能检查面向 macOS，验证环境为安装了 Apple Command Line Tools 的 Apple Silicon Mac。
+在 macOS 上也可以用 `./scripts/check.sh --core` 检查核心库的格式、测试和 Clippy。Windows 使用 MSVC 和 Windows SDK，在开发者 PowerShell 中执行 `.\scripts\check-windows.ps1`。托盘、框选、文件编辑及保存耗时的验证方法见 [Windows 开发预览](docs/windows.md)。以下窗口和性能检查面向 macOS，验证环境为安装了 Apple Command Line Tools 的 Apple Silicon Mac。
 
 日常开发沿用当前版本和构建号。发布时核对 Cargo.toml、Cargo.lock 中的 snaprust 版本与 scripts/Info.plist 的 CFBundleShortVersionString 一致。重新签名可能导致 macOS 重新请求权限，测试时复用已授权的应用包。
 

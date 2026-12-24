@@ -13,6 +13,10 @@ pub struct History {
 }
 
 impl History {
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
     pub fn toggle(&mut self) {
         self.enabled = !self.enabled;
         if !self.enabled {
@@ -43,6 +47,11 @@ impl History {
         }
     }
 
+    /// Borrow one entry in the same newest-first order as `list`.
+    pub fn get(&self, index: usize) -> Option<&Picture> {
+        self.entries.get(index)
+    }
+
     pub fn list(&self) -> Vec<Picture> {
         self.entries.iter().cloned().collect()
     }
@@ -56,6 +65,30 @@ mod tests {
 
     fn picture(red: u8) -> Picture {
         Arc::new(RgbaImage::from_pixel(3, 2, Rgba([red, 0, 0, 255])))
+    }
+
+    #[test]
+    fn lookup_borrows_newest_first_and_pins_only_the_selected_image() {
+        let mut history = History::default();
+        let older = picture(10);
+        let newer = picture(20);
+        history.remember(older.clone());
+        assert!(history.get(0).is_none());
+        history.toggle();
+        history.remember(older.clone());
+        history.remember(newer.clone());
+        assert!(Arc::ptr_eq(history.get(0).unwrap(), &newer));
+        assert!(history.get(2).is_none());
+        assert!(history.get(usize::MAX).is_none());
+
+        let pin = history.get(1).cloned().unwrap();
+        assert!(Arc::ptr_eq(&pin, &older));
+        assert_eq!(Arc::strong_count(&older), 3);
+        assert_eq!(Arc::strong_count(&newer), 2);
+        history.clear();
+        assert!(history.get(0).is_none());
+        assert_eq!(Arc::strong_count(&newer), 1);
+        assert!(Arc::ptr_eq(&pin, &older));
     }
 
     #[test]

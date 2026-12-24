@@ -11,7 +11,7 @@ pub(crate) type ScreenId = u64;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 
 #[cfg(target_os = "macos")]
 use macos as backend;
@@ -31,9 +31,27 @@ use snaprust_core::{
     paint::Tool,
 };
 
-pub(crate) use backend::{
-    SERVICES, clipboard_version, copy_png, copy_text, dialog, icon, message, run,
-};
+pub(crate) use backend::{SERVICES, clipboard_version, copy_text, dialog, icon, message, run};
+
+#[cfg(windows)]
+pub(crate) use windows::copy_text_at;
+
+#[cfg(target_os = "macos")]
+pub(crate) fn copy_text_at(text: &str, version: i64) -> bool {
+    clipboard_version() == version && copy_text(text)
+}
+
+#[cfg(windows)]
+pub(crate) use backend::finish_export;
+
+#[cfg(target_os = "macos")]
+pub(crate) fn finish_export(result: crate::output::Export, _: &Window) -> bool {
+    use crate::output::Export;
+    match result {
+        Export::Saved => true,
+        Export::Clipboard { png, version } => backend::copy_png(&png, version),
+    }
+}
 
 // The menu-bar shell and its diagnostics currently ship on macOS only.
 #[cfg(all(target_os = "macos", feature = "visual-test"))]
@@ -98,9 +116,7 @@ pub(crate) struct Recognizer {
 
 pub(crate) struct Preferences {
     pub read: fn(&str) -> Option<String>,
-    #[cfg(any(test, target_os = "macos"))]
     pub write: fn(&str, Option<&str>),
-    #[cfg(any(test, target_os = "macos"))]
     pub global_shortcuts: fn() -> Vec<String>,
 }
 

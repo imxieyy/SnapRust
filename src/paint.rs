@@ -20,7 +20,7 @@ pub fn apply(image: &mut RgbaImage, mark: &Mark, origin: [u32; 2]) {
     snaprust_core::paint::apply(image, mark, origin, draw_text);
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use image::Rgba;

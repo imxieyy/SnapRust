@@ -132,7 +132,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
     fn short_text_uses_a_local_patch_at_native_scale() {
         let crop = [0, 0, 2940, 1912];
         let mut text = mark(Tool::Text, &[[1120., 820.]]);
@@ -142,7 +141,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
     fn text_ink_matches_export_at_crop_edges_and_across_fallback_fonts() {
         let previous = mark(Tool::Mosaic, &[[44., 42.], [168., 176.]]);
         for (anchor, value) in [

@@ -459,7 +459,7 @@ mod tests {
     fn tooltip_and_command_dispatch_agree_on_platform_support() {
         for button in [&TEXT, &OCR, &PIN] {
             let enabled = crate::platform::SERVICES.supports(button.action);
-            assert_eq!(enabled, cfg!(target_os = "macos"));
+            assert!(enabled);
             assert_eq!(tooltip(button).contains("暂未支持"), !enabled);
         }
         assert!(crate::platform::SERVICES.supports(COPY.action));

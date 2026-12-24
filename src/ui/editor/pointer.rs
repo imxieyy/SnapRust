@@ -10,6 +10,15 @@ const HANDLE_RADIUS_POINTS: f32 = 6.;
 const CLICK_TOLERANCE_PIXELS: u32 = 2;
 
 impl Editor {
+    #[cfg(all(test, windows))]
+    pub(crate) fn start_test_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.action(Action::Tool(Tool::Text), window, cx);
+        let [x, y, ..] = self.crop.unwrap();
+        self.pointer = [x + 20, y + 24];
+        self.begin_gesture(1, window, cx);
+        assert!(self.pending_text.is_some());
+    }
+
     pub(super) fn position(&self, at: Point<Pixels>, window: &Window) -> Pos {
         let [w, h] = self.size();
         let Point { x, y } = self.viewport(window).image_point(at.map(|p| p.as_f32()));
@@ -170,7 +179,14 @@ impl Editor {
         self.pointer = self.position(event.position, window);
         self.update_drag();
         if let Some(Drag::New([x, y])) = self.drag.take() {
-            if self.pointer[0].abs_diff(x) <= CLICK_TOLERANCE_PIXELS
+            if cfg!(windows) && !self.capture.is_file() {
+                // Only the live picker highlights windows. In the editor a
+                // click outside the frozen region must not grab an unseen
+                // window. Preserve any real drag, even a one-pixel crop.
+                if self.pointer[0] == x || self.pointer[1] == y {
+                    self.crop = Some(self.last_valid_crop);
+                }
+            } else if self.pointer[0].abs_diff(x) <= CLICK_TOLERANCE_PIXELS
                 && self.pointer[1].abs_diff(y) <= CLICK_TOLERANCE_PIXELS
             {
                 self.crop = Some(self.target());

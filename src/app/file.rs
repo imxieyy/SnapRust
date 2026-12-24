@@ -1,14 +1,13 @@
-//! Windows preview: exercise the shared editor on an existing PNG until
-//! interactive screen selection is available. Never initiate a capture.
+//! File preview shares the desktop editor but never initiates screen capture.
 use crate::{
     capture::Capture,
-    events::{self, Event},
+    events::SessionId,
     frame::FrozenFrame,
     platform,
-    ui::editor::StartMode,
+    ui::editor::{Editor, StartMode},
 };
 use gpui::{
-    App, AsyncApp, Bounds, PathPromptOptions, Pixels, Size, TitlebarOptions, WindowBounds,
+    AsyncApp, Bounds, PathPromptOptions, Pixels, Size, TitlebarOptions, WindowBounds, WindowHandle,
     WindowOptions, px, size,
 };
 use snaprust_core::input::open_png;
@@ -17,89 +16,58 @@ use std::path::PathBuf;
 // GPUI's D3D11 image atlas rejects textures beyond this dimension.
 const MAX_TEXTURE_SIDE: u32 = 16_384;
 
-pub(crate) fn run(cx: &mut App) {
-    cx.spawn(async move |cx| {
-        let Some(path) = choose_file(cx).await else {
-            cx.update(|cx| cx.quit());
-            return;
-        };
-        let decoded = cx
-            .background_executor()
-            // Both PNG decoding and the in-place RGBA to BGRA conversion
-            // run off the UI thread. GPUI uploads the texture on first draw.
-            .spawn(async move { open_png(&path, MAX_TEXTURE_SIDE).map(FrozenFrame::from) })
-            .await;
-        let image = match decoded {
-            Ok(image) => image,
-            Err(reason) => {
-                platform::message(reason);
-                cx.update(|cx| cx.quit());
-                return;
-            }
-        };
-        let [_, _, width, height] = image.bounds();
-        let screen = cx.update(|cx| {
-            cx.primary_display()
-                .map(|d| d.visible_bounds().size)
-                .unwrap_or(size(px(1024.), px(768.)))
-        });
-        let (initial, minimum) = editor_sizes(screen, width, height);
-        let bounds = cx.update(|cx| Bounds::centered(None, initial, cx));
-        let capture = Capture {
-            screen_pixels: [width, height],
-            image,
-            display: 0,
-            points: [bounds.size.width.to_f64(), bounds.size.height.to_f64()],
-            windows: Vec::new(),
-            practice: false,
-        };
-        let options = WindowOptions {
-            titlebar: Some(TitlebarOptions {
-                title: Some("SnapRust · Windows PNG 编辑预览".into()),
-                ..Default::default()
-            }),
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(minimum),
-            is_resizable: false,
-            ..Default::default()
-        };
-        let events = events::channel();
-        let Some(editor) = super::open_editor(cx, options, capture, 1, StartMode::Full).await
-        else {
-            cx.update(|cx| cx.quit());
-            return;
-        };
-        // Windows quits when this last window closes. Keep the save dialog
-        // and export worker alive even if the user clicks X or presses Alt+F4.
-        let _ = editor.update(cx, |_, window, cx| {
-            let view = cx.weak_entity();
-            window.on_window_should_close(cx, move |_, cx| {
-                view.upgrade()
-                    .is_none_or(|editor| editor.read(cx).can_close_window())
-            });
-        });
-        while let Ok(event) = events.recv().await {
-            match event {
-                Event::Editor { session, reply } => {
-                    if editor
-                        .update(cx, |v, w, c| v.receive(session, reply, w, c))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                // There is no history in the single-file host.
-                Event::Remember(image) => drop(image),
-            }
+pub(super) async fn open(
+    cx: &mut AsyncApp,
+    path: Option<PathBuf>,
+    session: SessionId,
+) -> Option<WindowHandle<Editor>> {
+    let path = match path {
+        Some(path) => path,
+        None => choose_file(cx).await?,
+    };
+    let decoded = cx
+        .background_executor()
+        // Both PNG decoding and the in-place RGBA to BGRA conversion
+        // run off the UI thread. GPUI uploads the texture on first draw.
+        .spawn(async move { open_png(&path, MAX_TEXTURE_SIDE).map(FrozenFrame::from) })
+        .await;
+    let image = match decoded {
+        Ok(image) => image,
+        Err(reason) => {
+            platform::message(reason);
+            return None;
         }
-    })
-    .detach();
+    };
+    let [_, _, width, height] = image.bounds();
+    let screen = cx.update(|cx| {
+        cx.primary_display()
+            .map(|d| d.visible_bounds().size)
+            .unwrap_or(size(px(1024.), px(768.)))
+    });
+    let (initial, minimum) = editor_sizes(screen, width, height);
+    let bounds = cx.update(|cx| Bounds::centered(None, initial, cx));
+    let capture = Capture {
+        screen_pixels: [width, height],
+        image,
+        display: 0,
+        points: [bounds.size.width.to_f64(), bounds.size.height.to_f64()],
+        windows: Vec::new(),
+        practice: false,
+    };
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some("SnapRust · Windows PNG 编辑预览".into()),
+            ..Default::default()
+        }),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(minimum),
+        is_resizable: false,
+        ..Default::default()
+    };
+    super::open_editor(cx, options, capture, session, StartMode::Full).await
 }
 
 async fn choose_file(cx: &AsyncApp) -> Option<PathBuf> {
-    if let Some(path) = std::env::args_os().nth(1) {
-        return Some(path.into());
-    }
     let request = cx.update(|cx| {
         cx.prompt_for_paths(PathPromptOptions {
             files: true,

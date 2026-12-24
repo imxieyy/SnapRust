@@ -179,6 +179,15 @@ impl Layout {
     }
 
     pub fn select(&self, anchor: Pos, end: Pos) -> Vec<Rect> {
+        let mut highlights = Vec::new();
+        self.select_into(anchor, end, &mut highlights);
+        highlights
+    }
+
+    /// Replace the highlights for this drag, reusing the previous buffer
+    /// even when the pointer moves through empty space.
+    pub fn select_into(&self, anchor: Pos, end: Pos, highlights: &mut Vec<Rect>) {
+        highlights.clear();
         let (from, to) = if anchor[1] <= end[1] {
             (anchor, end)
         } else {
@@ -191,15 +200,15 @@ impl Layout {
             .filter(|l| l.bounds.bottom > from[1] && l.bounds.top <= to[1]);
         if anchor[0].abs_diff(end[0]) <= 2 && anchor[1].abs_diff(end[1]) <= 2 {
             let [x, y] = anchor;
-            return rows
+            let hit = rows
                 .filter(|line| (line.bounds.top..line.bounds.bottom).contains(&y))
-                .find_map(|line| line.hit(x))
-                .into_iter()
-                .collect();
+                .find_map(|line| line.hit(x));
+            highlights.extend(hit);
+            return;
         }
 
         let (Some(first), Some(last)) = (rows.clone().next(), rows.clone().next_back()) else {
-            return Vec::new();
+            return;
         };
         let (mut start, mut stop) = (from[0], to[0]);
         if first.row_top == last.row_top && start > stop {
@@ -215,7 +224,8 @@ impl Layout {
             .fold((u32::MAX, 0), |(left, right), b| {
                 (left.min(b.left), right.max(b.right))
             });
-        rows.filter(|l| l.bounds.right > left && l.bounds.left < right)
+        let selected = rows
+            .filter(|l| l.bounds.right > left && l.bounds.left < right)
             .filter_map(|l| {
                 let lo = if l.row_top == first.row_top { start } else { 0 };
                 let hi = if l.row_top == last.row_top {
@@ -224,8 +234,8 @@ impl Layout {
                     u32::MAX
                 };
                 l.selected(lo, hi)
-            })
-            .collect()
+            });
+        highlights.extend(selected);
     }
 }
 
@@ -280,6 +290,29 @@ mod tests {
     use super::*;
 
     const CROP: Rect = [100, 50, 480, 250];
+
+    #[test]
+    fn repeated_drags_reuse_capacity_and_clear_stale_highlights() {
+        let boxes = [[110, 70, 180, 20], [110, 110, 160, 20]];
+        let layout = Layout::new(CROP, &boxes);
+        let both = [[120, 70, 170, 20], [110, 110, 110, 20]];
+        let mut highlights = Vec::with_capacity(both.len());
+        let buffer = highlights.as_ptr();
+        let capacity = highlights.capacity();
+        for (anchor, end, expected) in [
+            ([120, 80], [220, 120], &both[..]),
+            ([120, 140], [220, 140], &[]),
+            ([220, 120], [120, 80], &both[..]),
+            ([400, 80], [400, 80], &[]),
+            ([120, 80], [120, 80], &boxes[..1]),
+            ([380, 80], [430, 120], &[]),
+        ] {
+            layout.select_into(anchor, end, &mut highlights);
+            assert_eq!(highlights, expected);
+            assert_eq!(highlights.as_ptr(), buffer);
+            assert_eq!(highlights.capacity(), capacity);
+        }
+    }
 
     #[test]
     fn measurement_uses_a_long_line_close_to_the_crop_center() {

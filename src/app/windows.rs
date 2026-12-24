@@ -1,0 +1,596 @@
+//! The default Windows host has a tray lifetime. An explicit PNG (or --open)
+//! stays a one-shot file editor with no hotkey and no desktop read.
+use super::{ScreenRequest, file, open_editor, overlay_options};
+use crate::{
+    capture::Capture,
+    events::{
+        self, DialogResult, EditorReply, Event, Recognition, RecognitionKind, SessionId,
+        WindowsCommand,
+    },
+    platform::{
+        self,
+        windows::{
+            self, FrameRequest, Monitor, Tray,
+            session::{self, Signal},
+        },
+    },
+    ui::editor::{Editor, StartMode},
+};
+use gpui::{App, AsyncApp, QuitMode, WindowHandle, WindowOptions};
+use snaprust_core::actions::CaptureRequest;
+use std::path::PathBuf;
+
+pub(super) async fn enable_rendering(cx: &mut AsyncApp) -> bool {
+    if cx.update(|cx| cx.graphical_environment().is_some()) {
+        return true;
+    }
+    let mode = gpui::WindowingRequest::Windowed(gpui::GraphicalEnvironment::detect());
+    if cx.update(|cx| cx.request_windowing(mode)).await.is_err() {
+        platform::message("无法初始化图形设备，请检查显示驱动和当前桌面会话。");
+        return false;
+    }
+    true
+}
+
+pub(super) fn release_rendering(cx: &mut App) {
+    if cx.windows().is_empty() && cx.graphical_environment().is_some() {
+        cx.request_windowing(gpui::WindowingRequest::Headless)
+            .detach();
+    }
+}
+
+fn window_lifetime(cx: &mut App, one_shot: bool) {
+    cx.set_quit_mode(QuitMode::Explicit);
+    // Run after GPUI drops the closed window. The next editor reattaches
+    // the device, including after a change of display or graphics adapter.
+    cx.on_window_closed(move |cx, _| {
+        cx.defer(move |cx| {
+            if cx.windows().is_empty() {
+                windows::pin::focus_pending();
+                if one_shot && !windows::pin::any() {
+                    cx.quit();
+                    return;
+                }
+                release_rendering(cx);
+            }
+        });
+    })
+    .detach();
+}
+
+pub(crate) fn run(cx: &mut App) {
+    let events = events::channel();
+    let arg = std::env::args_os().nth(1).filter(|v| v != session::ARG);
+    window_lifetime(cx, arg.is_some());
+    let menu = if arg.is_none() {
+        let Ok(menu) = Tray::window() else {
+            cx.quit();
+            return;
+        };
+        if session::listen().is_err() {
+            cx.quit();
+            return;
+        }
+        cx.on_window_closed(|_, _| events::send(Event::Session(0, Signal::Closed)))
+            .detach();
+        cx.on_app_quit(|_| {
+            windows::cancel_picker();
+            windows::pin::close_all();
+            async {}
+        })
+        .detach();
+        Some(menu)
+    } else {
+        None
+    };
+
+    cx.spawn(async move |cx| {
+        let mut host = Host {
+            one_shot: arg.is_some(),
+            ..Default::default()
+        };
+        if let Some(arg) = arg {
+            let path = (arg != "--open").then(|| PathBuf::from(arg));
+            if !host.open_file(path, cx).await {
+                cx.update(|cx| cx.quit());
+                return;
+            }
+        }
+        let mut idle = None;
+        while let Ok(event) = events.recv().await {
+            drop(idle.take());
+            match event {
+                Event::SessionBindings(keys) => {
+                    windows::reload(&keys);
+                    Signal::Ack.notify();
+                }
+                Event::Session(_, signal) => {
+                    let Some(menu) = &menu else { continue };
+                    match signal {
+                        Signal::Menu if host.detached => menu.menu(menu.registered()),
+                        Signal::Menu | Signal::MenuNoKey => menu.menu(signal == Signal::Menu),
+                        Signal::Select => host.command(WindowsCommand::Select, cx).await,
+                        Signal::Quit => host.command(WindowsCommand::Quit, cx).await,
+                        Signal::Disconnected => {
+                            // Normally the resident closes the pipe only after
+                            // Idle. If it died during editing, keep unsaved work
+                            // and give hidden pins a reachable local menu.
+                            host.detached = true;
+                            if !host.can_release(cx)
+                                && let Err(reason) = menu.attach()
+                            {
+                                platform::message(reason);
+                            }
+                        }
+                        Signal::Closed => {}
+                        _ => continue,
+                    }
+                    if !host.detached && signal != Signal::Closed {
+                        Signal::Ack.notify();
+                    }
+                }
+                Event::Windows(command) => host.command(command, cx).await,
+                Event::Frame(request) => host.frame(request, cx).await,
+                Event::Captured(shot) => host.finish(shot, cx).await,
+                Event::Editor { session, reply } => host.route(session, reply, cx),
+                Event::Remember(image) => windows::remember(image),
+                Event::PinExported(token, result) => windows::pin::complete(token, result),
+                Event::Pin(image) => {
+                    if !windows::pin::open_image(image) {
+                        platform::message("无法创建贴图，请检查显示器后重试。");
+                    }
+                }
+                Event::ShowResult(session, kind, text) => {
+                    if session == host.session && current(cx).is_some() {
+                        windows::show_result(kind, &text);
+                        host.route(session, EditorReply::Dialog(DialogResult::Cancelled), cx);
+                    }
+                }
+            }
+            // Never expire an active or hidden pin, a pending capture, a
+            // result dialog or opt-in history. Each event cancels the timer.
+            if !host.one_shot && events.is_empty() && host.can_release(cx) {
+                if host.detached {
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
+                idle = Some(cx.spawn(async |cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(4))
+                        .await;
+                    Signal::Idle.notify();
+                }));
+            }
+        }
+    })
+    .detach();
+}
+
+fn current(cx: &AsyncApp) -> Option<WindowHandle<Editor>> {
+    cx.update(|cx| super::current(cx))
+}
+
+#[derive(Default)]
+struct Host {
+    one_shot: bool,
+    detached: bool,
+    session: SessionId,
+    request: ScreenRequest,
+    monitor: Option<Monitor>,
+}
+
+impl Host {
+    fn can_release(&self, cx: &AsyncApp) -> bool {
+        matches!(self.request, ScreenRequest::Idle)
+            && !windows::pin::any()
+            && !Tray::history_enabled()
+            && current(cx).is_none()
+    }
+
+    fn route(&mut self, session: SessionId, reply: EditorReply, cx: &mut AsyncApp) {
+        if self.request.ocr_display(session).is_some() {
+            self.request = ScreenRequest::Idle;
+            match reply {
+                EditorReply::Recognition(Ok(Recognition::Text(text))) => {
+                    windows::show_result(platform::DialogKind::Ocr, &text)
+                }
+                EditorReply::Recognition(Err(reason)) => platform::message(&reason),
+                _ => {}
+            }
+            return;
+        }
+        if let Some(editor) = current(cx) {
+            let _ = editor.update(cx, |v, w, c| v.receive(session, reply, w, c));
+            // A display change can arrive while a file dialog or a save
+            // is keeping the editor alive. Recheck on return.
+            if self.monitor.is_some_and(|m| !m.current()) {
+                close_lost(editor, cx);
+            }
+        }
+    }
+
+    async fn command(&mut self, command: WindowsCommand, cx: &mut AsyncApp) {
+        use WindowsCommand::*;
+        match command {
+            PinsClosed => {
+                if self.one_shot && current(cx).is_none() && !windows::pin::any() {
+                    cx.update(|cx| cx.quit());
+                }
+            }
+            TogglePins => windows::pin::toggle_all(),
+            ClosePins => windows::pin::close_all(),
+            PinClipboard => {
+                let result = cx
+                    .background_executor()
+                    .spawn(async { windows::read_image() })
+                    .await;
+                match result {
+                    Ok(image) => events::send(Event::Pin(image)),
+                    Err(reason) => platform::message(reason),
+                }
+            }
+            Settings if self.detached => windows::show_settings(),
+            Settings => Signal::Settings.notify(),
+            Quit => self.quit(cx),
+            DisplaysChanged => {
+                if let Some(editor) = current(cx)
+                    && self.monitor.is_some_and(|m| !m.current())
+                {
+                    close_lost(editor, cx);
+                }
+            }
+            Select | Full | Ocr | Open if !self.prepare_request(cx) => {}
+            Open => {
+                self.open_file(None, cx).await;
+            }
+            Select => self.begin_capture(CaptureRequest::ChooseRegion, StartMode::Full),
+            Full => self.begin_capture(CaptureRequest::FullDisplay, StartMode::Full),
+            Ocr => self.begin_capture(CaptureRequest::ChooseRegion, StartMode::Ocr),
+        }
+    }
+
+    fn quit(&self, cx: &mut AsyncApp) {
+        if windows::pin::busy() {
+            platform::message("正在导出贴图，请完成后再退出。");
+            return;
+        }
+        if let Some(editor) = current(cx)
+            && editor
+                .update(cx, |editor, _, _| !editor.can_close_window())
+                .unwrap_or(false)
+        {
+            return;
+        }
+        if !self.one_shot && !self.detached {
+            Signal::Quit.notify();
+        }
+        cx.update(|cx| cx.quit());
+    }
+
+    // A new command may supersede standalone OCR, but never a live picker
+    // or an editor. Return to the existing editor if it can take focus.
+    fn prepare_request(&mut self, cx: &mut AsyncApp) -> bool {
+        if matches!(self.request, ScreenRequest::Capture(_)) {
+            return false;
+        }
+        if let Some(editor) = current(cx) {
+            if self.monitor.is_some_and(|m| !m.current()) {
+                close_lost(editor, cx);
+            } else if editor
+                .update(cx, |v, _, _| v.can_close_window())
+                .unwrap_or(false)
+            {
+                windows::focus_editor(editor, cx);
+            }
+            return false;
+        }
+        self.monitor = None;
+        self.request = ScreenRequest::Idle;
+        true
+    }
+
+    fn begin_capture(&mut self, request: CaptureRequest<platform::ScreenId>, mode: StartMode) {
+        if let Some(capture) = platform::SERVICES.capture {
+            self.request = ScreenRequest::Capture(mode);
+            capture(request);
+        }
+    }
+
+    async fn open_file(&mut self, path: Option<PathBuf>, cx: &mut AsyncApp) -> bool {
+        self.session += 1;
+        let Some(editor) = file::open(cx, path, self.session).await else {
+            return false;
+        };
+        protect_export(editor, cx);
+        true
+    }
+
+    async fn frame(&mut self, request: FrameRequest, cx: &mut AsyncApp) {
+        let monitor = request.monitor;
+        if let Some(session) = request.session {
+            // A queued resize can outlive its editor. Reject it before hiding
+            // anything or reading any pixels, even on an identical display.
+            let Some(editor) = current(cx) else { return };
+            if !self.can_replace(session, monitor) || !windows::hide_editor(editor, cx) {
+                events::reply(session, EditorReply::Recaptured(None));
+                return;
+            }
+            let result = request.capture(cx).await;
+            if current(cx).is_none() {
+                return;
+            }
+            if !monitor.current() || !windows::show_editor(editor, monitor, cx) {
+                close_lost(editor, cx);
+                return;
+            }
+            // The editor restores its last valid crop on errors.
+            events::reply(session, EditorReply::Recaptured(result.ok()));
+        } else if matches!(self.request, ScreenRequest::Capture(_)) && current(cx).is_none() {
+            self.monitor = Some(monitor);
+            let result = request.capture(cx).await;
+            let shot = match result {
+                Ok(shot) => Some(shot),
+                Err(reason) => {
+                    platform::message(reason);
+                    None
+                }
+            };
+            events::send(Event::Captured(shot));
+        }
+    }
+
+    fn can_replace(&self, session: SessionId, monitor: Monitor) -> bool {
+        matches!(self.request, ScreenRequest::Idle)
+            && self.session == session
+            && self.monitor == Some(monitor)
+    }
+
+    async fn finish(&mut self, shot: Option<Capture>, cx: &mut AsyncApp) {
+        let (Some(mode), Some(shot), Some(monitor)) =
+            (self.request.take_capture_mode(), shot, self.monitor)
+        else {
+            return;
+        };
+        if !monitor.current() {
+            platform::message("目标显示器已改变，请重新截图。");
+            return;
+        }
+        self.session += 1;
+        if mode == StartMode::Ocr {
+            self.request = ScreenRequest::StandaloneOcr {
+                session: self.session,
+                display: monitor.id,
+            };
+            platform::recognize_region(
+                &shot.image,
+                shot.image.bounds(),
+                RecognitionKind::Text,
+                self.session,
+            );
+            return;
+        }
+        let Some(editor) = open_editor(cx, options(monitor), shot, self.session, mode).await else {
+            return;
+        };
+        protect_export(editor, cx);
+        let _ = editor.update(cx, |_, window, _| {
+            window.set_window_title("SnapRust · 截图编辑")
+        });
+        if !monitor.current() || !windows::show_editor(editor, monitor, cx) {
+            close_lost(editor, cx);
+        }
+    }
+}
+
+fn close_lost(editor: WindowHandle<Editor>, cx: &mut AsyncApp) {
+    if editor
+        .update(cx, |v, w, _| {
+            if !v.can_close_window() {
+                return false;
+            }
+            w.remove_window();
+            true
+        })
+        .unwrap_or(false)
+    {
+        platform::message("显示器已断开或尺寸发生变化，请重新截图。");
+    }
+}
+
+fn protect_export(editor: WindowHandle<Editor>, cx: &mut AsyncApp) {
+    let _ = editor.update(cx, |_, window, cx| {
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            view.upgrade()
+                .is_none_or(|editor| editor.read(cx).can_close_window())
+        });
+    });
+}
+
+fn options(monitor: Monitor) -> WindowOptions {
+    let origin = monitor.origin.map(|v| v as f32 * 96. / monitor.dpi as f32);
+    overlay_options(monitor.id, origin, monitor.points())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "Opens native editor windows and one pin with generated pixels"]
+    fn reopen_overlay_after_releasing_gpu() {
+        use std::{cell::Cell, rc::Rc, time::Duration};
+
+        let completed = Rc::new(Cell::new(0));
+        let events = events::channel();
+        let count = completed.clone();
+        windows::application().run(move |cx| {
+            window_lifetime(cx, false);
+            cx.spawn(async move |cx| {
+                let monitor = Monitor::under_cursor().unwrap();
+                // A failed open has no on_window_closed notification.
+                assert!(enable_rendering(cx).await);
+                assert!(enable_rendering(cx).await);
+                cx.update(release_rendering);
+                assert!(cx.update(|cx| cx.graphical_environment().is_none()));
+                let mut host = Host {
+                    monitor: Some(monitor),
+                    ..Host::default()
+                };
+                for pass in 0..3 {
+                    let sample = image::RgbaImage::from_fn(320, 160, |x, y| {
+                        image::Rgba([x as u8, y as u8, 140, 255])
+                    });
+                    let shot = Capture {
+                        image: crate::frame::FrozenFrame::from(sample.clone())
+                            .with_origin([32, 48]),
+                        screen_pixels: monitor.size,
+                        points: monitor.points(),
+                        display: monitor.id,
+                        windows: Vec::new(),
+                        practice: false,
+                    };
+                    host.request = ScreenRequest::Capture(StartMode::Full);
+                    let opened = std::time::Instant::now();
+                    host.finish(Some(shot), cx).await;
+                    println!(
+                        "320x160 synthetic capture to editor shown: {:.2} ms",
+                        opened.elapsed().as_secs_f64() * 1000.
+                    );
+                    cx.background_executor()
+                        .timer(Duration::from_millis(220))
+                        .await;
+                    let editor = current(cx).unwrap();
+                    assert!(cx.update(|cx| cx.graphical_environment().is_some()));
+                    assert!(windows::hide_editor(editor, cx));
+                    assert!(windows::show_editor(editor, monitor, cx));
+                    if pass == 2 {
+                        let now = std::time::Instant::now();
+                        editor
+                            .update(cx, |v, window, c| v.finish_with_pin(window, c))
+                            .unwrap();
+                        cx.background_executor()
+                            .timer(Duration::from_millis(80))
+                            .await;
+                        assert!(current(cx).is_none());
+                        assert!(windows::pin::focused());
+                        println!(
+                            "pin focused after editor release at {:.2} ms (includes 80ms wait)",
+                            now.elapsed().as_secs_f64() * 1000.
+                        );
+                        windows::pin::close_all();
+                        assert!(!windows::pin::any());
+                    } else if pass == 0 {
+                        editor
+                            .update(cx, |view, window, cx| {
+                                view.check_reader_redaction(cx);
+                                window.remove_window();
+                            })
+                            .unwrap();
+                    } else {
+                        editor
+                            .update(cx, |v, w, c| v.start_test_text(w, c))
+                            .unwrap();
+                        cx.background_executor()
+                            .timer(Duration::from_millis(160))
+                            .await;
+                        let manual =
+                            std::env::var_os("SNAPRUST_MANUAL_IME").is_some_and(|v| v == "1");
+                        if manual {
+                            eprintln!(
+                                "请在 SnapRust 编辑器输入 nihao，按空格选择“你好”，再按回车。"
+                            );
+                        } else {
+                            windows::commit_test_line();
+                        }
+                        let deadline = std::time::Instant::now()
+                            + Duration::from_secs(if manual { 40 } else { 5 });
+                        let response = loop {
+                            if let Ok(event) = events.try_recv() {
+                                break event;
+                            }
+                            assert!(std::time::Instant::now() < deadline, "annotation timeout");
+                            cx.background_executor()
+                                .timer(Duration::from_millis(10))
+                                .await;
+                        };
+                        let Event::Editor { session, reply } = response else {
+                            panic!("missing annotation");
+                        };
+                        assert_eq!(session, host.session);
+                        host.route(session, reply, cx);
+                        let expected = editor
+                            .update(cx, |v, _, _| {
+                                v.test_composite(if manual { "你好" } else { "你好 SnapRust" })
+                            })
+                            .unwrap();
+                        assert!(expected.as_ref() != &sample);
+                        assert_eq!(expected[(0, 0)], sample[(0, 0)]);
+                        // Stand in only for the native dialog. Exercise the real
+                        // editor, worker, reply channel and automatic close.
+                        let directory = tempfile::tempdir().unwrap();
+                        let path = directory.path().join("窗口导出.png");
+                        let save =
+                            || EditorReply::Dialog(events::DialogResult::SaveTo(path.clone()));
+                        host.route(host.session - 1, save(), cx);
+                        assert!(editor.update(cx, |v, _, _| v.can_close_window()).unwrap());
+                        host.route(host.session, save(), cx);
+                        assert!(!editor.update(cx, |v, _, _| v.can_close_window()).unwrap());
+                        let Event::Editor { session, reply } = events.recv().await.unwrap() else {
+                            panic!("missing export result");
+                        };
+                        assert_eq!(session, host.session);
+                        host.route(session, reply, cx);
+                        assert!(current(cx).is_none());
+                        assert!(image::open(path).unwrap().into_rgba8() == *expected);
+                        directory.close().unwrap();
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                    assert!(cx.update(|cx| cx.graphical_environment().is_none()));
+                    count.set(count.get() + 1);
+                }
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        assert_eq!(completed.get(), 3);
+    }
+
+    #[test]
+    fn queued_recapture_must_still_own_the_same_editor_and_display() {
+        let screen = Monitor {
+            id: 0x2_0000_0000,
+            origin: [-1920, 0],
+            size: [1920, 1080],
+            dpi: 120,
+        };
+        let host = Host {
+            session: 3,
+            monitor: Some(screen),
+            ..Default::default()
+        };
+        assert!(host.can_replace(3, screen));
+        assert!(!host.can_replace(2, screen));
+        assert!(!host.can_replace(3, Monitor { dpi: 144, ..screen }));
+        assert!(!host.can_replace(
+            3,
+            Monitor {
+                origin: [0, 0],
+                ..screen
+            }
+        ));
+        assert!(!host.can_replace(3, Monitor { id: 1, ..screen }));
+        assert!(
+            !Host {
+                request: ScreenRequest::Capture(StartMode::Full),
+                ..host
+            }
+            .can_replace(3, screen)
+        );
+    }
+}
+
+#[cfg(test)]
+mod live;

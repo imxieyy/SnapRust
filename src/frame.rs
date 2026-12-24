@@ -42,7 +42,6 @@ impl FrozenFrame {
         )
     }
 
-    #[cfg(any(test, target_os = "macos"))]
     pub fn from_bgra(width: u32, height: u32, pixels: Vec<u8>) -> Option<Self> {
         let image = RgbaImage::from_raw(width, height, pixels)?;
         Some(Self::from_texture(width, height, ui::bgra_texture(image)))
@@ -58,7 +57,6 @@ impl FrozenFrame {
         )
     }
 
-    #[cfg(any(test, target_os = "macos"))]
     pub fn with_origin(self, origin: [u32; 2]) -> Self {
         Self(self.0.with_origin(origin))
     }

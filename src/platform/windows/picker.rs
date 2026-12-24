@@ -1,0 +1,223 @@
+//! One event-driven Win32 picker on GPUI's existing UI thread. No desktop
+//! pixels, event hooks, timers or nested message pump are needed for selection.
+mod geometry;
+mod mask;
+mod windows;
+
+use super::screen::Monitor;
+use crate::{paint::Rect, selection::Pos};
+use geometry::{Press, mouse_point, selection};
+use mask::Mask;
+use std::{
+    cell::{Cell, RefCell},
+    ptr::{null, null_mut},
+    rc::Rc,
+};
+use windows::windows;
+use windows_sys::{
+    Win32::{
+        Foundation::{
+            ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
+        },
+        Graphics::Gdi::{InvalidateRect, ValidateRect},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+    core::w,
+};
+
+thread_local! {
+    // HWND messages can reenter the handler while Windows changes focus or
+    // capture. Clone the Rc before any Win32 call; never borrow this slot across one.
+    static ACTIVE: RefCell<Option<Rc<Picker>>> = const { RefCell::new(None) };
+}
+
+struct Picker {
+    hwnd: HWND,
+    monitor: Monitor,
+    windows: Vec<Rect>,
+    mask: RefCell<Mask>,
+    press: Cell<Option<Press>>,
+    crop: Cell<Option<Rect>>,
+}
+
+fn active() -> Option<Rc<Picker>> {
+    ACTIVE.with_borrow(Clone::clone)
+}
+
+pub(crate) fn start(monitor: Monitor) -> Result<(), &'static str> {
+    if active().is_some() {
+        return Err("已有框选窗口，请先按 Esc 取消。");
+    }
+    let mut mask = Mask::new(monitor).ok_or("无法创建框选遮罩，请降低屏幕分辨率后重试。")?;
+    let windows = windows(monitor);
+    let [x, y] = monitor.origin;
+    let [width, height] = monitor.size;
+    let class_name = w!("SnapRust.RegionPicker");
+    // SAFETY: Called on the application thread. The class procedure and name
+    // live for the entire process. The cursor belongs to the system.
+    let (hwnd, crop) = unsafe {
+        let instance = GetModuleHandleW(null());
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(procedure),
+            hInstance: instance,
+            hCursor: LoadCursorW(null_mut(), IDC_CROSS),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+            return Err("无法注册框选窗口，请重新启动 SnapRust。");
+        }
+        let mut point = POINT::default();
+        let crop = (GetCursorPos(&mut point) != 0 && point.x >= x && point.y >= y)
+            .then(|| [point.x.abs_diff(x), point.y.abs_diff(y)])
+            .and_then(|p| selection(monitor, &windows, None, p));
+        let hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            class_name,
+            w!("SnapRust · 框选截图"),
+            WS_POPUP,
+            x,
+            y,
+            width as i32,
+            height as i32,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        if hwnd.is_null() {
+            return Err("框选窗口创建失败，请检查显示器连接后重试。");
+        }
+        // Paint before showing. Until the window has focus there is no pending
+        // callback, so startup errors cannot also send a cancellation.
+        if !mask.present(hwnd, crop) {
+            DestroyWindow(hwnd);
+            return Err("无法显示框选遮罩，请检查显示器连接后重试。");
+        }
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+        SetFocus(hwnd);
+        if GetForegroundWindow() != hwnd || GetFocus() != hwnd {
+            DestroyWindow(hwnd);
+            return Err("框选窗口未获得焦点，请从托盘菜单重新截图。");
+        }
+        (hwnd, crop)
+    };
+    ACTIVE.set(Some(Rc::new(Picker {
+        hwnd,
+        monitor,
+        windows,
+        mask: RefCell::new(mask),
+        press: Cell::new(None),
+        crop: Cell::new(crop),
+    })));
+    Ok(())
+}
+
+pub(crate) fn cancel() {
+    if let Some(picker) = active() {
+        picker.finish(None);
+    }
+}
+
+impl Picker {
+    fn finish(&self, crop: Option<Rect>) {
+        if !active().is_some_and(|p| std::ptr::eq(p.as_ref(), self)) {
+            return;
+        }
+        // Detach first: releasing capture and destroying the window generate
+        // more messages synchronously. Only the outer call can deliver a reply.
+        ACTIVE.set(None);
+        // SAFETY: Only the UI thread owns this live picker HWND.
+        unsafe {
+            if GetCapture() == self.hwnd {
+                ReleaseCapture();
+            }
+            ShowWindow(self.hwnd, SW_HIDE);
+            DestroyWindow(self.hwnd);
+        }
+        super::picked(self.monitor, crop);
+    }
+
+    fn update(&self, cursor: Pos) -> Option<Rect> {
+        let press = self.press.get().map(|p| p.update(cursor));
+        self.press.set(press);
+        let crop = selection(self.monitor, &self.windows, press, cursor);
+        if self.crop.replace(crop) != crop {
+            // SAFETY: WM_PAINT merges successive drag events. An unmoving
+            // pointer or an unchanged hovered window needs no new work.
+            unsafe { InvalidateRect(self.hwnd, null(), 0) };
+        }
+        crop
+    }
+}
+
+unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // SAFETY: Windows invokes this on the HWND owner thread. No pointer into Rust
+    // storage is passed in the message; the guard keeps state alive across reentry.
+    unsafe {
+        let Some(picker) = active().filter(|p| p.hwnd == hwnd) else {
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        };
+        let cursor = || mouse_point(lp, picker.monitor.size);
+        match msg {
+            WM_PAINT => {
+                ValidateRect(hwnd, null());
+                if let Ok(mut mask) = picker.mask.try_borrow_mut()
+                    && !mask.present(hwnd, picker.crop.get())
+                {
+                    picker.finish(None);
+                }
+            }
+            WM_LBUTTONDOWN => {
+                picker.press.set(Some(Press::at(cursor())));
+                picker.update(cursor());
+                SetCapture(hwnd);
+                if GetCapture() != hwnd {
+                    picker.finish(None);
+                }
+            }
+            WM_MOUSEMOVE => {
+                picker.update(cursor());
+            }
+            WM_LBUTTONUP if picker.press.get().is_some() => {
+                // Recompute from mouse-up; a coalesced final move may be missing.
+                let selected = picker.update(cursor());
+                picker.press.set(None);
+                if selected.is_some() {
+                    picker.finish(selected);
+                } else {
+                    ReleaseCapture();
+                    picker.update(cursor());
+                }
+            }
+            WM_KEYDOWN if lp & (1 << 30) == 0 => match wp as u16 {
+                VK_ESCAPE => picker.finish(None),
+                VK_A if GetKeyState(VK_CONTROL.into()) < 0 && GetKeyState(VK_SHIFT.into()) >= 0 => {
+                    let [w, h] = picker.monitor.size;
+                    picker.finish(Some([0, 0, w, h]));
+                }
+                _ => return DefWindowProcW(hwnd, msg, wp, lp),
+            },
+            WM_CAPTURECHANGED if picker.press.get().is_some() => picker.finish(None),
+            WM_CLOSE | WM_RBUTTONDOWN | WM_CANCELMODE | WM_DPICHANGED | WM_DISPLAYCHANGE => {
+                picker.finish(None);
+            }
+            WM_KILLFOCUS => {
+                // Do not change activation from inside a focus transition.
+                picker.press.set(None);
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+            WM_NCDESTROY => {
+                // Unexpected native destruction (e.g. session end).
+                ACTIVE.set(None);
+                let result = DefWindowProcW(hwnd, msg, wp, lp);
+                super::picked(picker.monitor, None);
+                return result;
+            }
+            _ => return DefWindowProcW(hwnd, msg, wp, lp),
+        }
+        0
+    }
+}

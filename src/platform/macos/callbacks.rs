@@ -6,6 +6,7 @@ use crate::{
     events::{self, Command, EditorReply, Event, Recognition, RecognitionKind},
     frame::FrozenFrame,
     paint::Rect,
+    selection,
 };
 use std::ffi::{CStr, c_char, c_void};
 
@@ -102,7 +103,7 @@ extern "C" fn sr_captured(
     } else {
         unsafe { *region.cast::<[u32; 4]>() }
     };
-    if width > screen_w.saturating_sub(x) || height > screen_h.saturating_sub(y) {
+    if !selection::fits_inside([x, y, width, height], [screen_w, screen_h]) {
         return false;
     }
     // SAFETY: Capture.m retains the image and window rectangles through

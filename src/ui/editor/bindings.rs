@@ -12,7 +12,6 @@ use std::cell::RefCell;
 
 struct CommandKey {
     id: &'static str,
-    #[cfg(any(test, target_os = "macos"))]
     title: &'static str,
     default: &'static str,
     action: Action,
@@ -27,7 +26,6 @@ impl CommandKey {
     ) -> Self {
         Self {
             id,
-            #[cfg(any(test, target_os = "macos"))]
             title: _title,
             default,
             action,
@@ -72,12 +70,15 @@ const COMMANDS: &[CommandKey] = &[
 
 pub(crate) const COUNT: usize = COMMANDS.len();
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(windows)]
+pub(crate) fn ids() -> impl Iterator<Item = &'static str> {
+    COMMANDS.iter().map(|command| command.id)
+}
+
 pub(crate) fn title(index: usize) -> &'static str {
     COMMANDS.get(index).map_or("", |command| command.title)
 }
 
-#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn default_binding(index: usize) -> &'static str {
     COMMANDS.get(index).map_or("", |command| command.default)
 }
@@ -104,7 +105,6 @@ impl Bindings {
         Self { chords }
     }
 
-    #[cfg(any(test, target_os = "macos"))]
     fn set(&mut self, index: usize, chord: &str, globals: &[String]) -> Result<(), String> {
         validate(chord)?;
         if !chord.is_empty() {
@@ -145,12 +145,20 @@ thread_local! {
     });
 }
 
-#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn binding(index: usize) -> String {
     BINDINGS.with_borrow(|bindings| bindings.chords.get(index).cloned().unwrap_or_default())
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(windows)]
+pub(crate) fn reload() {
+    BINDINGS.set(Bindings::load(|id| {
+        platform::SERVICES
+            .preferences
+            .as_ref()
+            .and_then(|p| (p.read)(id))
+    }));
+}
+
 pub(crate) fn set(index: usize, chord: &str) -> Result<(), String> {
     let command = COMMANDS.get(index).ok_or("找不到要修改的快捷键。")?;
     // Release the cache borrow before calling the platform.
@@ -168,7 +176,6 @@ pub(crate) fn set(index: usize, chord: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn reset() {
     BINDINGS.set(Bindings::load(|_| None));
     if use_preferences()
@@ -180,7 +187,7 @@ pub(crate) fn reset() {
     }
 }
 
-fn validate(chord: &str) -> Result<(), &'static str> {
+pub(crate) fn validate(chord: &str) -> Result<(), &'static str> {
     if chord.is_empty() {
         return Ok(());
     }

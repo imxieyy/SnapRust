@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="$(var.ProductName)" Manufacturer="SnapRust"
+           Version="$(var.Version)" UpgradeCode="$(var.UpgradeCode)"
+           Language="2052" Codepage="936">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"
+             InstallPrivileges="limited" SummaryCodepage="936" />
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="已安装较新版本的 SnapRust。请保留新版，或先从系统设置卸载。" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="SnapRust.ico" SourceFile="$(var.Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="SnapRust.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/imxieyy/SnapRust" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <!-- Windows Installer can report the compatibility build number on Windows 11. -->
+    <Property Id="NATIVEBUILD">
+      <RegistrySearch Id="NativeBuild" Root="HKLM" Win64="yes" Type="raw"
+                      Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentBuildNumber" />
+    </Property>
+    <Condition Message="SnapRust 需要 64 位 Windows 10 或更高版本。">
+      Installed OR (VersionNT64 AND NATIVEBUILD &gt;= 10240)
+    </Condition>
+
+    <?ifndef TestId ?>
+    <!-- Do not adopt a legacy script installation or a third-party shortcut. -->
+    <Property Id="EXISTING_EXE">
+      <DirectorySearch Id="LegacyDirectory" Path="[LocalAppDataFolder]Programs\SnapRust" Depth="0">
+        <FileSearch Id="LegacyFile" Name="snaprust.exe" />
+      </DirectorySearch>
+    </Property>
+    <Property Id="EXISTING_LINK">
+      <DirectorySearch Id="MenuDirectory" Path="[ProgramMenuFolder]" Depth="0">
+        <FileSearch Id="MenuLink" Name="SnapRust.lnk" />
+      </DirectorySearch>
+    </Property>
+    <Condition Message="发现旧版程序或同名快捷方式。请先卸载旧版或移走同名文件。">
+      Installed OR WIX_UPGRADE_DETECTED OR NOT (EXISTING_EXE OR EXISTING_LINK)
+    </Condition>
+    <?endif ?>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <?ifdef TestId ?>
+      <Directory Id="TempFolder">
+        <Directory Id="INSTALLDIR" Name="$(var.ProductName)" />
+      </Directory>
+      <?else ?>
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="UserPrograms" Name="Programs">
+          <Directory Id="INSTALLDIR" Name="SnapRust" />
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+      <?endif ?>
+    </Directory>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="DesktopApplication" Guid="$(var.ComponentCode)" Win64="yes">
+        <File Id="SnapRustExe" Name="snaprust.exe" Source="$(var.Executable)" />
+        <Shortcut Id="StartMenu" Name="SnapRust" Directory="$(var.MenuDirectory)"
+                  Icon="SnapRust.ico" Target="[#SnapRustExe]" WorkingDirectory="INSTALLDIR" />
+        <RegistryValue Root="HKCU" Key="Software\$(var.ProductName)\Installer"
+                       Name="Version" Type="string" Value="[ProductVersion]" KeyPath="yes" />
+        <RemoveFolder Id="RemoveApp" On="uninstall" />
+        <?ifndef TestId ?>
+        <RemoveFolder Id="RemoveEmptyPrograms" Directory="UserPrograms" On="uninstall" />
+        <?endif ?>
+      </Component>
+    </DirectoryRef>
+    <Feature Id="Application" Title="SnapRust" Level="1">
+      <ComponentRef Id="DesktopApplication" />
+    </Feature>
+  </Product>
+</Wix>

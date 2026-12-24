@@ -1,8 +1,20 @@
 # Windows 开发预览
 
-当前入口一次打开一张本地 PNG，方便在 Windows 上验证共享编辑器和文件导出。程序不会自动截图、注册热键或常驻托盘。完整截图功能仍在 macOS 版中提供。
+双击 `snaprust.exe` 后常驻系统托盘，默认按 **Ctrl + 1** 或单击托盘图标开始截图。右键图标可截取当前显示器、单独框选识别文字、打开 PNG、管理贴图和历史、设置快捷键或退出。快捷键被占用时可单击图标截图，释放组合键后右键重试。单独打开 PNG 时不启动托盘、不注册全局快捷键。
 
-## 在 Windows x64 上运行
+空闲时只有托盘进程。截图或打开托盘菜单时，同一个程序会按需启动一个界面进程，任务管理器中可暂时看到两个 `snaprust.exe`。默认配置下，最后一个窗口关闭且相关任务完成约 4 秒后，界面进程退出。继续截图时自动重建。保留贴图（包括隐藏的贴图）或开启本次运行的截图历史时，界面进程会保留，直到关闭全部贴图并关闭历史开关。清空历史与关闭开关是两个独立操作。
+
+## 下载安装
+
+在 [Windows 1.0.0 发布页](https://github.com/imxieyy/SnapRust/releases/tag/v1.0.0-windows) 选择一个 x64 文件。发布包无需安装 Rust、Visual Studio 或 WiX。文件尚未签名，可用 `Get-FileHash` 将下载文件的 SHA-256 与发布页核对。
+
+- **Portable.zip** 解压到新文件夹，双击 `snaprust.exe`。不创建开始菜单快捷方式。更新或移除前从托盘退出，并保留自行保存的图片。便携版与安装版共用当前用户的快捷键设置。
+- **Setup.exe** 双击后确认安装。它包含完整的 MSI，可离线安装。静默安装可传入 `/quiet`。
+- **.msi** 通过 Windows Installer 安装。静默安装可用 `msiexec.exe /i "SnapRust-1.0.0-Windows-x64.msi" /qn /norestart`。
+
+EXE 和 MSI 共用同一个安装记录，安装到 `%LOCALAPPDATA%\Programs\SnapRust`。从开始菜单启动，在系统设置的「已安装的应用」里卸载。升级前请先从托盘退出。如果曾用开发包里的「安装.cmd」安装，请先使用原包的「卸载.cmd」卸载，避免与新安装包冲突。
+
+## 从源码运行 Windows x64 版
 
 1. 安装近期稳定版 Rust，选择 `x86_64-pc-windows-msvc` 工具链，包含 rustfmt 和 Clippy。
 2. 在 Visual Studio Build Tools 中安装「使用 C++ 的桌面开发」、MSVC x64 工具和 Windows 10 或 11 SDK。GPUI 的 Direct3D 11 渲染器需要 SDK 中的 `fxc.exe`。
@@ -11,10 +23,13 @@
 ```powershell
 rustc -vV
 cargo test --locked -p snaprust-core
-cargo run --locked -p snaprust -- .\docs\images\editor.png
+cargo run --locked --release -p snaprust
+# 仅打开 PNG 文件选择框，或直接打开示例
+cargo run --locked --release -p snaprust -- --open
+cargo run --locked --release -p snaprust -- .\docs\images\editor.png
 ```
 
-示例文件是一张 1120 × 700 的不透明 PNG。去掉 `--` 及其后的路径可以打开文件选择器。中文路径和带空格的文件名可以用双引号包起来。完成编辑并退出后执行完整检查。
+示例文件是一张 1120 × 700 的不透明 PNG。中文路径和带空格的文件名可以用双引号包起来。单文件模式在编辑器和最后一张贴图关闭后退出，托盘模式继续等待下一次操作。重新构建前请从托盘退出已启动的程序，避免 Windows 锁定可执行文件。
 
 ```powershell
 .\scripts\check-windows.ps1
@@ -31,25 +46,106 @@ $env:GPUI_FXC_PATH = $fxc.FullName
 
 在 Mac 上对 Windows 目标执行 `cargo check` 可以检查类型和条件编译。GPUI 在这种调试构建中使用占位着色器。生成可运行的程序、验证 GPU 绘制和测试系统对话框都需要在 Windows 上完成。
 
+## 框选和截图
+
+1. 将指针移到目标屏幕，按 Ctrl + 1。框选层只绘制遮罩、边框和尺寸，桌面保持实时。按 Esc、单击右键或切换焦点可取消。
+2. 拖出矩形后松开鼠标，或单击高亮的窗口范围。按 Ctrl + A 截取当前显示器。只收集已确认区域内的可见像素，窗口被遮挡时，结果包含遮挡内容。首次框选不能跨屏拼接。
+3. 进入编辑器后可拖动选区和调整手柄。缩小选区复用已有底图，超出底图才隐藏编辑器并重新抓取目标区域。按 Ctrl + S 保存，按 Ctrl + C 复制，按 Esc 放弃编辑。
+4. 截图使用 Windows GDI 单次复制。受保护的视频、部分硬件叠加内容或安全桌面可能无法正确显示。单边最多 16,384 像素，临时位图和冻结图像合计最多 256 MiB，另有界面和显存开销。
+
+## 文字、贴图和识别
+
+- 按 T 后点选输入位置，输入法负责组合和选词。回车确认，Shift + 回车换行，Esc 取消当前段落。输入时按 Ctrl + S 会先提交本段文字。
+- 按 P 把当前选区和标注直接贴到桌面。拖动可移动，滚轮缩放，Ctrl + 滚轮调透明度，双击或 Ctrl + 0 恢复显示。右键菜单可复制原图或另存 PNG。Esc 只关闭获得焦点的贴图。
+- 按 O 在截图中拖选文字。定位时 Windows 在本机对选区运行 OCR，应用只取坐标。选好后只从高亮条带取文。Ctrl + C 复制所选文字，Ctrl + A 识别整块选区，Esc 返回编辑。右键托盘「框选识别文字」直接打开结果窗口，不保留截图历史。识别优先用已安装的简体中文组件，其次为其他中文或英文组件。
+- 按 Q 读取二维码，内容仅作文本展示。敏感信息工具按号码、邮箱等规则和系统可用的人脸检测结果生成实色遮盖。可能漏检或误判，请核对并手动补画，可按 Ctrl + Z 撤销。
+- 右键托盘可以从剪贴板贴图、统一显隐或关闭贴图。截图历史默认关闭。开启后，仅本次运行记住复制、保存或贴图成功的合成图，最多 8 张且合计不超过 192 MiB。选择历史条目可重新贴图。关闭历史即清空。
+- 「快捷键设置」支持更改全局截图键和 17 项编辑快捷键。按页面示例输入组合键，点「应用」。全局键必须包含 Ctrl 或 Alt，更换失败保留原键。清空编辑器组合可取消绑定。配置写入 `%LOCALAPPDATA%\SnapRust\shortcuts.txt`。
+
 ## 实机验收清单
+
+未经明确同意，不采集用户桌面或读写真实剪贴板。常规测试使用合成像素和独立内存设备上下文。
 
 | 操作 | 预期结果 |
 |---|---|
+| 无参数启动，连续两次触发框选再分别按 Esc、右键取消 | 没有额外主窗口，取消后仍可继续，无文件和剪贴板写入 |
+| 在获准区域反向拖选，调整手柄，再次触发快捷键 | 选区位置和尺寸正确，编辑器保留原会话，遮罩与工具栏不进入截图 |
+| 在不同 DPI、负坐标外接屏上截图，断开屏幕或模拟读取失败 | 坐标与光标一致，失效时退出或恢复上次有效选区，可重新操作 |
 | 打开示例，调整选区，按 R、E、A、B、M、X | 分别可画矩形、椭圆、箭头、画笔、马赛克和实色遮盖。标注与光标对齐 |
 | 按 Ctrl+Z、Ctrl+Shift+Z 或 Ctrl+Y | 每次撤销或恢复一条标注 |
 | 按 Ctrl+S，先取消再另存到新的中文文件名 | 取消后保留编辑内容。另存成功后关闭窗口。导出像素尺寸等于选区尺寸，图片不含工具栏 |
 | 在不同缩放比例的屏幕上测试狭长和宽幅图片 | 预览保持长宽比，选区手柄、取色点和导出位置一致 |
-| 按 T、O、P 或点对应图标 | 工具不可用，保留当前编辑状态 |
+| 按 T 后用中文输入法选词、换行，点击保存或贴图 | 组合键由输入法处理，提交后的文字和导出位置一致 |
+| 按 P 后缩放、调透明度、另存，再在多张贴图间切换焦点 | 另存保留原始像素，Esc 只关闭当前贴图 |
+| 按 O 拖选后再全选，按 Q 识别二维码 | 选字框与原图对应，结果窗口初始无选中内容，取消不改剪贴板 |
+| 从托盘更改快捷键，开启、使用并清空历史 | 快捷键冲突保留旧设置，关闭历史不会关闭已有贴图 |
 | 按 Esc 或取消文件选择 | 退出预览，不写入文件或剪贴板 |
 | 经允许后在隔离剪贴板中测试 Ctrl+C 和 C | 前者写入图片，后者写入十六进制色值。复制图片时，编码期间出现的新剪贴板内容应优先保留 |
 
-文件预览只接受不含透明像素的 PNG。单边上限为 16,384 像素。解码缓冲与必要的 RGBA 转换缓冲合计预算为 256 MiB，进程和显存的总用量还包括预览纹理等资源。保存时需使用以 `.png` 结尾的文件名。剪贴板图片当前使用注册格式 `PNG`，只接受传统 DIB 位图的应用可能无法粘贴。
+文件预览只接受不含透明像素的 PNG。单边上限为 16,384 像素。解码缓冲与必要的 RGBA 转换缓冲合计预算为 256 MiB，进程和显存的总用量还包括预览纹理等资源。保存时需使用以 `.png` 结尾的文件名。复制图片时同时准备注册格式 `PNG` 和 `CF_DIB`。从剪贴板贴图依次尝试 `PNG`、`image/png`、DIBV5 和 DIB。支持常见的 24/32 位 RGB 位图，以及按掩码排列为 RGBA 或 BGRA 的 32 位位图。导入时显式透明像素铺白。剪贴板导入限制为 3,355 万像素，单边不超过 16,384。
 
-## 后续开发顺序
+## 单独验证保存耗时和窗口释放
 
-1. **托盘和截图**　在 [Windows 后端](../src/platform/windows/mod.rs) 接入托盘、系统热键和透明选区窗口。先验证 Control + 1 仅显示选择层，确认后再通过 Windows Graphics Capture 等系统接口获取一帧。按 [CaptureRequest](../crates/snaprust-core/src/actions.rs) 区分选区、整屏和重新抓取，取消也要结束对应请求。实测混合 DPI、外接屏负原点、显示器断开和权限失败。
-2. **贴图和复制**　接入独立置顶窗口。保留原始像素，只调整展示尺寸和透明度。验证多贴图焦点交接、Esc 只关闭当前贴图，以及常用目标软件对 PNG 和 DIB 的兼容性。
-3. **原地文字与识别**　接入原生输入法组合、文字测量和绘制，验证中文候选与导出位置。评估本地 OCR 的语言包、选字框和识别精度，复用会话编号丢弃迟到结果。再补齐二维码、隐私遮盖、快捷键设置和历史。
-4. **发布验证**　先在 Windows 上测量常驻内存、截图延迟、贴图首帧、OCR 结果窗口和总内存峰值，再按数据优化并准备安装包。macOS 的耗时和内存数据不能推算 Windows 表现。
+[Windows 实测记录](windows-performance.md) 说明测试环境、测量起止点和未覆盖场景。
 
-[源码导读](architecture.md) 汇总了共享编辑器、平台接口和图像所有权的调用关系。
+```powershell
+cargo test --locked --release -p snaprust-core --lib -- --ignored --exact output::measure::save_latency --nocapture --test-threads=1
+cargo test --locked --release -p snaprust --bin snaprust -- --ignored --exact app::windows::tests::reopen_overlay_after_releasing_gpu --test-threads=1
+```
+
+第一条在系统临时目录对合成的 1080p、4K 图片各运行 3 轮预热和 20 轮正式测试，分别新建和覆盖 PNG。统计从标注合成到文件写入、同步和重命名完成的中位数和 P95，文件选择和界面响应时间另计。每次保存后在计时区间外读回并比对全部像素。第二条使用合成图短暂打开三次编辑器，验证图形设备释放、重新初始化，并从返回临时保存路径开始验证后台导出与自动关闭。第二次验证文字提交和导出，第三次验证贴图接管焦点。测试不截取桌面。
+
+## 专项检查和离线打包
+
+原生窗口测试会短暂取得焦点。下面的测试分别启动进程，使用合成像素。内存剪贴板格式测试包含在常规检查里。隔离测试只在新建的非交互窗口站运行，若系统拒绝创建会直接失败，不回退到用户剪贴板。
+
+```powershell
+$tests = @(
+    'platform::windows::pin::tests::native_pin_lifecycle',
+    'platform::windows::recognition::tests::synthetic_ocr',
+    'platform::windows::dialogs::tests::native_results',
+    'platform::windows::text::tests::native_edit',
+    'platform::windows::clipboard::isolated::private_station_round_trip'
+)
+foreach ($test in $tests) {
+    cargo test --locked --release -p snaprust --bin snaprust -- --ignored --exact $test --nocapture --test-threads=1
+}
+```
+
+以下两项实机测试默认跳过，须分别获得使用者明确授权。不要把授权变量写入配置文件，或批量运行全部忽略测试。
+
+- [系统剪贴板](../src/platform/windows/clipboard/live.rs) 的 `platform::windows::clipboard::live::system_round_trip` 会覆盖当前剪贴板。先保留需要的内容并暂停其他复制操作。把获准覆盖时的 `GetClipboardSequenceNumber()` 十进制值传给单次测试进程的 `SNAPRUST_TEST_REPLACE_CLIPBOARD_VERSION`，用 `--ignored --exact` 指定这一项。版本变化即停止。结束时只清理仍由测试窗口持有的数据，无法恢复原内容。
+  - 同时给该进程传入 `SNAPRUST_TEST_PASTE_APPS=1` 可选测[经典记事本和 WPS 文字](../scripts/windows/test-paste.ps1)。需要 PowerShell 7 和可用的 `KWPS.Application`。新建隐藏窗口和空白文档，通过临时 DOCX 检查内嵌图片。第三方应用粘贴与版本检查之间仍有时间差，测试结束前请暂停复制操作。测试不会打开已有用户文档。若第三方窗口被接手，测试会放弃自动关闭该文档。
+- [真实文档](../src/app/windows/live.rs) 的 `app::windows::live::measure_live` 每次都会采集整屏，随后按中央选区或整屏处理。使用无敏感内容的全屏文档，关闭通知和浮窗，把该窗口十进制句柄传给单次测试进程的 `SNAPRUST_LIVE_DOCUMENT_HWND`，用 `--ignored --exact` 指定这一项。前台、尺寸与九点窗口检查不能排除所有遮挡。选区 PNG 在临时目录中写入和读回，核对后删除。测试不复制图片或文字。
+  - 每轮关闭窗口后检查截图纹理和贴图像素的强引用，以及 GPUI 图形模式。最后一轮结束后留出 20 秒，可按测试进程 ID 采样工作集与专用提交量，参考[实测记录](windows-performance.md#关闭窗口后的内存)。
+
+豆包输入法验证可使用真实按键。分别在验证窗口和第二个编辑器中输入 `nihao`，空格选「你好」，再回车。两项均核对提交内容，编辑器还会逐像素回读临时 PNG。
+
+```powershell
+$env:SNAPRUST_MANUAL_IME = '1'
+try {
+    cargo test --locked --release -p snaprust --bin snaprust -- --ignored --exact platform::windows::text::tests::doubao_ime --nocapture --test-threads=1
+    cargo test --locked --release -p snaprust --bin snaprust -- --ignored --exact app::windows::tests::reopen_overlay_after_releasing_gpu --nocapture --test-threads=1
+} finally {
+    Remove-Item Env:\SNAPRUST_MANUAL_IME
+}
+```
+
+### 生成发布包
+
+在 x64 Developer PowerShell 中准备 WiX 3.14.1 的工具目录。可将 [WiX NuGet 包](https://www.nuget.org/packages/WiX/3.14.1) 解压到本地，使用其中含 `candle.exe`、`light.exe` 的 `tools` 目录。EXE 启动器由 Windows 自带的 .NET Framework 4.x C# 编译器构建。以下命令在仓库根目录运行。
+
+```powershell
+$wix = 'C:\tools\wix\tools'
+.\scripts\check-windows.ps1
+.\scripts\windows\release.ps1 -WixBin $wix
+$exe = '.\target\x86_64-pc-windows-msvc\release\snaprust.exe'
+.\scripts\windows\test-installers.ps1 -WixBin $wix -Executable $exe
+.\scripts\windows\test-package.ps1
+```
+
+发布脚本读取应用版本，嵌入图标与文件版本，静态链接 MSVC 运行库，并映射源码路径。三个文件都输出到 `dist`。发布时将 Setup.exe、MSI 和 Portable.zip 作为附件上传，保留仓库对 `dist` 和 `target` 的忽略规则。正式安装包仅面向当前用户，WiX 的 ICE91 提示对应这一安装范围。
+
+安装测试会生成独立的产品编号和升级编号，在临时目录安装和卸载测试产品，验证升级、阻止降级、文件哈希、快捷方式以及额外文件保留。只需便携包时，可运行 `.\scripts\package-windows.ps1 -Portable -Executable $exe`。不传 `-Portable` 仍可生成包含旧版安装脚本的开发用 ZIP。
+
+[源码导读](architecture.md) 汇总调用关系。[实测记录](windows-performance.md) 列出了测试环境、性能数据及仍需复核的场景。

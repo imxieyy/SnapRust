@@ -1,0 +1,423 @@
+//! The system EDIT control owns composition, caret and candidate UI. Its owner
+//! is an independent popup so that GPUI's DirectComposition surface cannot
+//! draw over the field. Message handlers never call back into GPUI directly.
+mod render;
+#[cfg(test)]
+mod tests;
+
+use super::super::TextInput;
+use crate::events::{self, DialogResult, EditorReply, SessionId};
+use gpui::Window;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use render::Face;
+use std::{
+    cell::{Cell, RefCell},
+    ptr::{null, null_mut},
+    rc::Rc,
+};
+use windows_sys::{
+    Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+        Graphics::Gdi::{
+            ClientToScreen, DC_BRUSH, GetStockObject, HDC, SetBkColor, SetDCBrushColor,
+            SetTextColor,
+        },
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{
+            Controls::{EM_REPLACESEL, EM_SCROLLCARET, EM_SETLIMITTEXT, EM_SETMARGINS, EM_SETSEL},
+            HiDpi::GetDpiForWindow,
+            Input::{Ime::*, KeyboardAndMouse::*},
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            WindowsAndMessaging::*,
+        },
+    },
+    core::w,
+};
+
+pub(crate) const SERVICE: TextInput = TextInput {
+    // Windows automatically attaches the active IME when EDIT gains focus.
+    prepare: |_| {},
+    begin,
+    commit,
+    bounds: render::bounds,
+    draw: render::draw,
+};
+
+fn owner(window: &Window) -> Option<HWND> {
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as HWND),
+        _ => None,
+    }
+}
+
+fn begin(window: &Window, session: SessionId, frame: [f64; 4], size: f64, rgb: u32) {
+    if !owner(window).is_some_and(|hwnd| install(hwnd, session, frame, size, rgb, events::reply)) {
+        events::reply(session, EditorReply::Dialog(DialogResult::Cancelled));
+    }
+}
+
+fn commit(window: &Window, session: SessionId) {
+    if let Some(field) = active().filter(|f| f.session == session && owner(window) == Some(f.owner))
+    {
+        field.request(Outcome::Commit);
+    }
+}
+
+const BEGIN: u32 = WM_APP + 0x421;
+const FINISH: u32 = WM_APP + 0x422;
+const RESIZE: u32 = WM_APP + 0x423;
+
+thread_local! {
+    static ACTIVE: RefCell<Option<Rc<Field>>> = const { RefCell::new(None) };
+    static NEXT: Cell<usize> = const { Cell::new(0) };
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Outcome {
+    Commit,
+    Cancel,
+    Save,
+}
+
+struct Field {
+    owner: HWND,
+    panel: Cell<HWND>,
+    edit: Cell<HWND>,
+    session: SessionId,
+    id: usize,
+    available: [i32; 4],
+    face: Face,
+    color: u32,
+    composing: Cell<bool>,
+    outcome: Cell<Option<Outcome>>,
+    reply: fn(SessionId, EditorReply),
+}
+
+fn active() -> Option<Rc<Field>> {
+    ACTIVE.with_borrow(Clone::clone)
+}
+
+#[cfg(test)]
+pub(crate) fn commit_test_line() {
+    let input = active().expect("missing annotation control");
+    let edit = input.edit.get();
+    // SAFETY: Messages are synchronous and restricted to the test editor.
+    unsafe {
+        assert!(!edit.is_null());
+        assert_eq!(GetFocus(), edit);
+        assert_ne!(SetWindowTextW(edit, w!("你好 SnapRust")), 0);
+        SendMessageW(edit, WM_KEYDOWN, VK_RETURN.into(), 1);
+    }
+}
+
+fn install(
+    owner: HWND,
+    session: SessionId,
+    frame: [f64; 4],
+    size: f64,
+    rgb: u32,
+    reply: fn(SessionId, EditorReply),
+) -> bool {
+    if active().is_some() || !frame.into_iter().all(f64::is_finite) {
+        return false;
+    }
+    // SAFETY: Only the owning UI thread attaches a temporary subclass. Posting
+    // defers activation until the borrowed GPUI event handler has returned.
+    unsafe {
+        let scale = f64::from(GetDpiForWindow(owner)) / 96.;
+        let available = frame.map(|v| (v * scale).round() as i32);
+        if available[2] <= 0 || available[3] <= 0 {
+            return false;
+        }
+        let Some(face) = Face::new((size * scale) as f32) else {
+            return false;
+        };
+        let id = NEXT.with(|counter| {
+            let next = counter.get().wrapping_add(1);
+            counter.set(next);
+            next
+        });
+        if SetWindowSubclass(owner, Some(handler), id, 0) == 0 {
+            return false;
+        }
+        let [_, r, g, b] = rgb.to_be_bytes();
+        ACTIVE.set(Some(Rc::new(Field {
+            owner,
+            session,
+            id,
+            available,
+            face,
+            reply,
+            color: u32::from_le_bytes([r, g, b, 0]),
+            composing: Cell::new(false),
+            outcome: Cell::new(None),
+            panel: Cell::new(null_mut()),
+            edit: Cell::new(null_mut()),
+        })));
+        if PostMessageW(owner, BEGIN, id, 0) == 0 {
+            RemoveWindowSubclass(owner, Some(handler), id);
+            ACTIVE.set(None);
+            return false;
+        }
+        true
+    }
+}
+
+impl Field {
+    fn key(&self, key: u16, shift: bool, control: bool) -> bool {
+        // Return and Escape belong to an active input method first. Other
+        // editing keys, including Ctrl+C/V/X/Z, always stay with the EDIT.
+        if self.composing.get() {
+            return false;
+        }
+        let edit = self.edit.get();
+        match key {
+            VK_ESCAPE => self.request(Outcome::Cancel),
+            VK_RETURN if shift => {
+                // SAFETY: The synchronous edit operation copies the static CRLF.
+                unsafe {
+                    SendMessageW(edit, EM_REPLACESEL, 1, w!("\r\n") as LPARAM);
+                }
+            }
+            VK_RETURN => self.request(Outcome::Commit),
+            VK_S if control => self.request(Outcome::Save),
+            VK_A if control => {
+                // SAFETY: Select all locally; no clipboard operation is needed.
+                unsafe {
+                    SendMessageW(edit, EM_SETSEL, 0, -1);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn open(&self) -> bool {
+        let [x, y, ..] = self.available;
+        let mut point = POINT { x, y };
+        // SAFETY: Parent and both children live on the same thread. Win32
+        // owns the HWNDs until the panel or its GPUI owner is destroyed.
+        unsafe {
+            if ClientToScreen(self.owner, &mut point) == 0 {
+                return false;
+            }
+            let instance = GetModuleHandleW(null());
+            let panel = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                null(),
+                WS_POPUP | WS_CLIPCHILDREN | WS_BORDER,
+                point.x - 1,
+                point.y - 1,
+                1,
+                1,
+                self.owner,
+                null_mut(),
+                instance,
+                null(),
+            );
+            self.panel.set(panel);
+            if panel.is_null() || SetWindowSubclass(panel, Some(handler), self.id, 0) == 0 {
+                return false;
+            }
+            let edit = CreateWindowExW(
+                0,
+                w!("EDIT"),
+                null(),
+                WS_CHILD
+                    | WS_VISIBLE
+                    | (ES_MULTILINE | ES_AUTOHSCROLL | ES_AUTOVSCROLL | ES_WANTRETURN) as u32,
+                0,
+                0,
+                1,
+                1,
+                panel,
+                null_mut(),
+                instance,
+                null(),
+            );
+            self.edit.set(edit);
+            if edit.is_null() || SetWindowSubclass(edit, Some(handler), self.id, 0) == 0 {
+                return false;
+            }
+            SendMessageW(edit, WM_SETFONT, self.face.font as usize, 0);
+            SendMessageW(edit, EM_SETLIMITTEXT, 16384, 0);
+            SendMessageW(
+                edit,
+                EM_SETMARGINS,
+                (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize,
+                0,
+            );
+            self.fit();
+            ShowWindow(panel, SW_SHOW);
+            SetFocus(edit);
+            GetFocus() == edit
+        }
+    }
+
+    fn content(&self) -> String {
+        // SAFETY: Only read our own Unicode EDIT field. No global clipboard
+        // access or other application's window text is involved.
+        unsafe {
+            let hwnd = self.edit.get();
+            let count = GetWindowTextLengthW(hwnd).clamp(0, 32768) + 1;
+            let mut units = vec![0u16; count as usize];
+            let copied = GetWindowTextW(hwnd, units.as_mut_ptr(), count);
+            String::from_utf16_lossy(&units[..copied as usize])
+        }
+    }
+
+    fn fit(&self) {
+        let [_, _, max_w, max_h] = self.available;
+        let Some([w, h]) = self.face.measure(&self.content()) else {
+            return;
+        };
+        let w = (w + 12).max(72).min(max_w);
+        let h = (h + 2).min(max_h);
+        // SAFETY: Resizing never transfers focus or changes the anchor.
+        unsafe {
+            let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER;
+            SetWindowPos(self.panel.get(), null_mut(), 0, 0, w + 2, h + 2, flags);
+            SetWindowPos(self.edit.get(), null_mut(), 0, 0, w, h, flags);
+            SendMessageW(self.edit.get(), EM_SCROLLCARET, 0, 0);
+        }
+    }
+
+    fn request(&self, outcome: Outcome) {
+        if self.outcome.get().is_some() {
+            return;
+        }
+        self.outcome.set(Some(outcome));
+        // SAFETY: Finish outside focus changes and GPUI event borrows. The
+        // generation ID rejects stale messages even in the same editor session.
+        unsafe {
+            PostMessageW(self.owner, FINISH, self.id, 0);
+        }
+    }
+
+    fn finish(&self, outcome: Outcome) {
+        if !active().is_some_and(|f| f.id == self.id) {
+            return;
+        }
+        ACTIVE.set(None);
+        let (edit, panel) = (self.edit.get(), self.panel.get());
+        // SAFETY: Only the UI owner thread handles this generation. Detach
+        // first, before synchronous IME, focus and destruction notifications.
+        unsafe {
+            RemoveWindowSubclass(self.owner, Some(handler), self.id);
+            let response = if outcome == Outcome::Cancel || edit.is_null() {
+                EditorReply::Dialog(DialogResult::Cancelled)
+            } else {
+                if self.composing.get() {
+                    let imc = ImmGetContext(edit);
+                    if !imc.is_null() {
+                        ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_COMPLETE, 0);
+                        ImmReleaseContext(edit, imc);
+                    }
+                }
+                let text = self.content();
+                if outcome == Outcome::Save {
+                    EditorReply::SaveAnnotation(text)
+                } else {
+                    EditorReply::Dialog(DialogResult::Annotation(text))
+                }
+            };
+            if !panel.is_null() {
+                let restore = GetForegroundWindow() == panel;
+                DestroyWindow(panel);
+                if restore && IsWindowVisible(self.owner) != 0 {
+                    SetFocus(self.owner);
+                }
+            }
+            (self.reply)(self.session, response);
+        }
+    }
+}
+
+unsafe extern "system" fn handler(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    id: usize,
+    _data: usize,
+) -> LRESULT {
+    // SAFETY: SetWindowSubclass only dispatches on the installing thread. Hold
+    // an Rc, never a mutable borrow, across any potentially reentrant message.
+    unsafe {
+        let Some(field) = active().filter(|f| f.id == id) else {
+            return DefSubclassProc(hwnd, msg, wp, lp);
+        };
+        if hwnd == field.owner {
+            match msg {
+                BEGIN if wp == id && field.panel.get().is_null() => {
+                    if !field.open() {
+                        field.finish(Outcome::Cancel);
+                    }
+                    return 0;
+                }
+                FINISH if wp == id => {
+                    if let Some(outcome) = field.outcome.get() {
+                        field.finish(outcome);
+                    }
+                    return 0;
+                }
+                WM_NCDESTROY => field.finish(Outcome::Cancel),
+                WM_MOVE | WM_DPICHANGED => field.request(Outcome::Commit),
+                _ => {}
+            }
+        } else if hwnd == field.panel.get() {
+            match msg {
+                WM_CTLCOLOREDIT if lp as HWND == field.edit.get() => {
+                    let dc = wp as HDC;
+                    let [r, g, b, _] = field.color.to_le_bytes().map(u32::from);
+                    let bg = if r * 3 + g * 6 + b > 1120 {
+                        0x221916
+                    } else {
+                        0xfafafa
+                    };
+                    SetTextColor(dc, field.color);
+                    SetBkColor(dc, bg);
+                    SetDCBrushColor(dc, bg);
+                    return GetStockObject(DC_BRUSH) as LRESULT;
+                }
+                WM_COMMAND if lp as HWND == field.edit.get() && wp >> 16 == EN_CHANGE as usize => {
+                    PostMessageW(hwnd, RESIZE, id, 0);
+                }
+                RESIZE if wp == id => {
+                    field.fit();
+                    return 0;
+                }
+                WM_CLOSE => {
+                    field.request(Outcome::Cancel);
+                    return 0;
+                }
+                WM_NCDESTROY => {
+                    field.panel.set(null_mut());
+                    field.edit.set(null_mut());
+                    field.finish(Outcome::Cancel);
+                }
+                _ => {}
+            }
+        } else if hwnd == field.edit.get() {
+            match msg {
+                WM_IME_STARTCOMPOSITION => field.composing.set(true),
+                WM_IME_ENDCOMPOSITION => field.composing.set(false),
+                WM_KILLFOCUS => field.request(Outcome::Commit),
+                WM_KEYDOWN
+                    if field.key(
+                        wp as u16,
+                        GetKeyState(VK_SHIFT.into()) < 0,
+                        GetKeyState(VK_CONTROL.into()) < 0,
+                    ) =>
+                {
+                    return 0;
+                }
+                // TranslateMessage already queued WM_CHAR for handled keys.
+                WM_CHAR if !field.composing.get() && matches!(wp, 1 | 13 | 19 | 27) => return 0,
+                _ => {}
+            }
+        }
+        DefSubclassProc(hwnd, msg, wp, lp)
+    }
+}

@@ -1,6 +1,6 @@
 //! Immutable BGRA rows, indexed by display pixels. The storage may be an
 //! owned buffer, a borrowed slice, a texture or a read-locked native surface.
-use crate::paint::Rect;
+use crate::{paint::Rect, selection};
 use image::{Rgba, RgbaImage};
 
 pub struct BgraFrame<S> {
@@ -49,8 +49,8 @@ impl<S: AsRef<[u8]>> BgraFrame<S> {
     pub fn local_rect(&self, [x, y, w, h]: Rect) -> Option<Rect> {
         let x = x.checked_sub(self.origin[0])?;
         let y = y.checked_sub(self.origin[1])?;
-        (w > 0 && h > 0 && w <= self.width.saturating_sub(x) && h <= self.height.saturating_sub(y))
-            .then_some([x, y, w, h])
+        let local = [x, y, w, h];
+        selection::fits_inside(local, [self.width, self.height]).then_some(local)
     }
 
     /// Strip native row padding for a texture fallback. The channel order
