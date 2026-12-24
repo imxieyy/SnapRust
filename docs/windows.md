@@ -6,7 +6,7 @@
 
 ## 下载安装
 
-在 [Windows 1.0.0 发布页](https://github.com/imxieyy/SnapRust/releases/tag/v1.0.0-windows) 选择一个 x64 文件。发布包无需安装 Rust、Visual Studio 或 WiX。文件尚未签名，可用 `Get-FileHash` 将下载文件的 SHA-256 与发布页核对。
+在 [SnapRust 1.0.0 发布页](https://github.com/imxieyy/SnapRust/releases/tag/v1.0.0) 选择一个文件名含 Windows-x64 的安装包或便携包。发布包无需安装 Rust、Visual Studio 或 WiX。文件尚未签名，可用 `Get-FileHash` 将下载文件的 SHA-256 与发布页核对。
 
 - **Portable.zip** 解压到新文件夹，双击 `snaprust.exe`。不创建开始菜单快捷方式。更新或移除前从托盘退出，并保留自行保存的图片。便携版与安装版共用当前用户的快捷键设置。
 - **Setup.exe** 双击后确认安装。它包含完整的 MSI，可离线安装。静默安装可传入 `/quiet`。
@@ -144,7 +144,7 @@ $exe = '.\target\x86_64-pc-windows-msvc\release\snaprust.exe'
 .\scripts\windows\test-package.ps1
 ```
 
-发布脚本读取应用版本，嵌入图标与文件版本，静态链接 MSVC 运行库，并映射源码路径。三个文件都输出到 `dist`。发布时将 Setup.exe、MSI 和 Portable.zip 作为附件上传，保留仓库对 `dist` 和 `target` 的忽略规则。正式安装包仅面向当前用户，WiX 的 ICE91 提示对应这一安装范围。
+发布脚本读取应用版本，嵌入图标与文件版本，静态链接 MSVC 运行库，并映射源码路径。三个文件都输出到 `dist`。同一版本的 Setup.exe、MSI、Portable.zip 和 macOS DMG 放在同一个 GitHub Release 中。若两端的构建提交不同，在发布说明中分别标明源码链接。保留仓库对 `dist` 和 `target` 的忽略规则。正式安装包仅面向当前用户，WiX 的 ICE91 提示对应这一安装范围。
 
 安装测试会生成独立的产品编号和升级编号，在临时目录安装和卸载测试产品，验证升级、阻止降级、文件哈希、快捷方式以及额外文件保留。只需便携包时，可运行 `.\scripts\package-windows.ps1 -Portable -Executable $exe`。不传 `-Portable` 仍可生成包含旧版安装脚本的开发用 ZIP。
 

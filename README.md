@@ -8,12 +8,12 @@ SnapRust 是本地截图与 Pin 贴图工具。Windows 开发版支持托盘常�
 
 | 平台 | 下载 | 使用方法 |
 |---|---|---|
-| Windows x64 | [免安装 ZIP](https://github.com/imxieyy/SnapRust/releases/download/v1.0.0-windows/SnapRust-1.0.0-Windows-x64-Portable.zip) | 全部解压，双击 `snaprust.exe` |
-| Windows x64 | [EXE 安装包](https://github.com/imxieyy/SnapRust/releases/download/v1.0.0-windows/SnapRust-1.0.0-Windows-x64-Setup.exe) | 按提示安装，从开始菜单打开 |
-| Windows x64 | [MSI 安装包](https://github.com/imxieyy/SnapRust/releases/download/v1.0.0-windows/SnapRust-1.0.0-Windows-x64.msi) | 用 Windows Installer 为当前用户安装 |
+| Windows x64 | [免安装 ZIP](https://github.com/imxieyy/SnapRust/releases/download/v1.0.0/SnapRust-1.0.0-Windows-x64-Portable.zip) | 全部解压，双击 `snaprust.exe` |
+| Windows x64 | [EXE 安装包](https://github.com/imxieyy/SnapRust/releases/download/v1.0.0/SnapRust-1.0.0-Windows-x64-Setup.exe) | 按提示安装，从开始菜单打开 |
+| Windows x64 | [MSI 安装包](https://github.com/imxieyy/SnapRust/releases/download/v1.0.0/SnapRust-1.0.0-Windows-x64.msi) | 用 Windows Installer 为当前用户安装 |
 | macOS Apple Silicon | [DMG 安装包](https://github.com/imxieyy/SnapRust/releases/download/v1.0.0/SnapRust-1.0.0-arm64.dmg) | 打开磁盘映像，将应用拖入「应用程序」 |
 
-Windows 三种下载使用同一份程序，任选一种即可。[Windows 预览版](https://github.com/imxieyy/SnapRust/releases/tag/v1.0.0-windows) 尚未进行代码签名。首次运行时系统可能提示发布者未知。macOS 和 Windows 的 1.0.0 分别保留各自的发布标签。
+[SnapRust 1.0.0 发布页](https://github.com/imxieyy/SnapRust/releases/tag/v1.0.0) 提供上述四个安装包及 SHA-256 校验值。Windows 三种下载使用同一份程序，任选一种即可。Windows 预览版尚未签名，首次运行时系统可能提示发布者未知。
 
 ## macOS 版
 
