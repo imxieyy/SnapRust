@@ -5,7 +5,9 @@
            Language="2052" Codepage="936">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"
              InstallPrivileges="limited" SummaryCodepage="936" />
-    <MajorUpgrade Schedule="afterInstallInitialize"
+    <!-- A refreshed build of the same three-part version replaces the old
+         product, so EXE and MSI users keep one uninstall entry. -->
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
                   DowngradeErrorMessage="已安装较新版本的 SnapRust。请保留新版，或先从系统设置卸载。" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <Icon Id="SnapRust.ico" SourceFile="$(var.Icon)" />

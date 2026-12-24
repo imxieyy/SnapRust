@@ -1,14 +1,35 @@
 //! Windows ships Segoe MDL2 Assets. Render its glyphs through GPUI's
 //! text system without shipping or rasterizing a separate font.
 use crate::ui::{Icon, annotation_icon};
-use gpui::{AnyElement, div, prelude::*, px, rgb};
+use gpui::{AnyElement, Bounds, canvas, div, fill, point, prelude::*, px, rgb, size};
+
+// A checkerboard keeps mosaic distinct from the solid cover beside it.
+fn mosaic_icon(color: u32, side: f32) -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            // In the 16-point icon, leave half a point around three 5-point tiles.
+            let grid = bounds.inset(px(side / 32.));
+            let tile = grid.size.width / 3.;
+            let ink = rgb(color);
+            window.paint_quad(fill(grid, ink.opacity(0.24)));
+            for (col, row) in [(0., 0.), (2., 0.), (1., 1.), (0., 2.), (2., 2.)] {
+                let origin = grid.origin + point(tile * col, tile * row);
+                window.paint_quad(fill(Bounds::new(origin, size(tile, tile)), ink));
+            }
+        },
+    )
+    .size(px(side))
+    .flex_none()
+    .into_any_element()
+}
 
 pub(crate) fn icon(symbol: Icon, color: u32, side: f32) -> AnyElement {
     let glyph = match symbol {
         Icon::Capture => "\u{e7a8}", // Crop
         Icon::Ocr => "\u{ee6f}",     // GenericScan
         Icon::AnnotateText => return annotation_icon(color),
-        Icon::Pin => "\u{e718}",          // Pin
+        Icon::Pin => "\u{e840}",          // Pinned, diagonal outline
         Icon::Save => "\u{e74e}",         // Save
         Icon::Copy => "\u{e8c8}",         // Copy
         Icon::FullScreen => "\u{e740}",   // FullScreen
@@ -25,9 +46,9 @@ pub(crate) fn icon(symbol: Icon, color: u32, side: f32) -> AnyElement {
         Icon::Move => "\u{e7c9}",         // TouchPointer
         Icon::Rectangle => "\u{e739}",    // Checkbox
         Icon::Ellipse => "\u{ea3a}",      // CircleRing
-        Icon::Arrow => "↗",
+        Icon::Arrow => "\u{e143}",        // Full-size diagonal arrow
         Icon::Brush => "\u{e70f}",        // Edit
-        Icon::Mosaic => "\u{f0e2}",       // GridView
+        Icon::Mosaic => return mosaic_icon(color, side),
         Icon::Cover => "\u{e73b}",        // CheckboxFill
         Icon::Redact => "\u{e9a9}",       // PasswordKeyHide
         Icon::Undo => "\u{e7a7}",         // Undo
@@ -37,18 +58,13 @@ pub(crate) fn icon(symbol: Icon, color: u32, side: f32) -> AnyElement {
         Icon::ClearHistory => "\u{e74d}", // Delete
         Icon::Back => "\u{e76b}",         // ChevronLeft
     };
-    let family = if symbol == Icon::Arrow {
-        "Segoe UI Symbol"
-    } else {
-        "Segoe MDL2 Assets"
-    };
     div()
         .flex()
         .items_center()
         .justify_center()
         .flex_none()
         .size(px(side))
-        .font_family(family)
+        .font_family("Segoe MDL2 Assets")
         .text_size(px(side))
         .line_height(px(side))
         .text_color(rgb(color))

@@ -71,7 +71,11 @@ pub(crate) fn annotation_icon(color: u32) -> AnyElement {
         .size(px(20.))
         .text_size(px(19.))
         .line_height(px(20.))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(if cfg!(windows) {
+            FontWeight::LIGHT
+        } else {
+            FontWeight::SEMIBOLD
+        })
         .text_color(rgb(color))
         .child("T")
         .into_any_element()

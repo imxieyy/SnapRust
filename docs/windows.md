@@ -12,7 +12,7 @@
 - **Setup.exe** 双击后确认安装。它包含完整的 MSI，可离线安装。静默安装可传入 `/quiet`。
 - **.msi** 通过 Windows Installer 安装。静默安装可用 `msiexec.exe /i "SnapRust-1.0.0-Windows-x64.msi" /qn /norestart`。
 
-EXE 和 MSI 共用同一个安装记录，安装到 `%LOCALAPPDATA%\Programs\SnapRust`。从开始菜单启动，在系统设置的「已安装的应用」里卸载。升级前请先从托盘退出。如果曾用开发包里的「安装.cmd」安装，请先使用原包的「卸载.cmd」卸载，避免与新安装包冲突。
+EXE 和 MSI 共用同一个安装记录，安装到 `%LOCALAPPDATA%\Programs\SnapRust`。从开始菜单启动，在系统设置的「已安装的应用」里卸载。更新前请先从托盘退出。即使版本号仍为 1.0.0，也可以运行重新下载的 EXE 或 MSI 覆盖更新。如果曾用开发包里的「安装.cmd」安装，请先使用原包的「卸载.cmd」卸载，避免与新安装包冲突。
 
 ## 从源码运行 Windows x64 版
 
@@ -144,8 +144,8 @@ $exe = '.\target\x86_64-pc-windows-msvc\release\snaprust.exe'
 .\scripts\windows\test-package.ps1
 ```
 
-发布脚本读取应用版本，嵌入图标与文件版本，静态链接 MSVC 运行库，并映射源码路径。三个文件都输出到 `dist`。同一版本的 Setup.exe、MSI、Portable.zip 和 macOS DMG 放在同一个 GitHub Release 中。若两端的构建提交不同，在发布说明中分别标明源码链接。保留仓库对 `dist` 和 `target` 的忽略规则。正式安装包仅面向当前用户，WiX 的 ICE91 提示对应这一安装范围。
+发布脚本读取应用版本，嵌入图标与文件版本，静态链接 MSVC 运行库，并映射源码路径。三个文件都输出到 `dist`。同一版本的 Setup.exe、MSI、Portable.zip 和 macOS DMG 放在同一个 GitHub Release 中。若两端的构建提交不同，在发布说明中分别标明源码链接。保留仓库对 `dist` 和 `target` 的忽略规则。正式安装包仅面向当前用户，并允许同版本覆盖更新，分别对应 WiX 的 ICE91 和 ICE61 提示。
 
-安装测试会生成独立的产品编号和升级编号，在临时目录安装和卸载测试产品，验证升级、阻止降级、文件哈希、快捷方式以及额外文件保留。只需便携包时，可运行 `.\scripts\package-windows.ps1 -Portable -Executable $exe`。不传 `-Portable` 仍可生成包含旧版安装脚本的开发用 ZIP。
+安装测试会生成独立的产品编号和升级编号，在临时目录安装和卸载测试产品，验证升级、同版本覆盖更新、阻止降级、文件哈希、快捷方式以及额外文件保留。只需便携包时，可运行 `.\scripts\package-windows.ps1 -Portable -Executable $exe`。不传 `-Portable` 仍可生成包含旧版安装脚本的开发用 ZIP。
 
 [源码导读](architecture.md) 汇总调用关系。[实测记录](windows-performance.md) 列出了测试环境、性能数据及仍需复核的场景。

@@ -144,8 +144,15 @@ try {
     Invoke-TestInstaller $msiexec ('/i "{0}" /qn /norestart' -f $old.Msi) @(1603, 1638)
     Assert-Installation $new $old
 
-    Invoke-TestInstaller $msiexec "/x $($new.Product) /qn /norestart"
-    if ((Get-ProductState $new.Product) -ne -1 -or (Test-Path -LiteralPath $exe) -or
+    # A refreshed download can keep the same public version. The previous
+    # MSI registration must disappear even when switching from MSI to EXE.
+    $refresh = New-TestPackage '1.0.0'
+    $packages += $refresh
+    Invoke-TestInstaller $refresh.Setup '/quiet'
+    Assert-Installation $refresh $new
+
+    Invoke-TestInstaller $msiexec "/x $($refresh.Product) /qn /norestart"
+    if ((Get-ProductState $refresh.Product) -ne -1 -or (Test-Path -LiteralPath $exe) -or
         (Test-Path -LiteralPath $link) -or [IO.File]::ReadAllText($userFile) -ne $testId) {
         throw 'Uninstall left registered files or removed the user file.'
     }
@@ -161,4 +168,4 @@ try {
     if ($packages.Count) { Remove-TestDirectory $app }
     Remove-TestDirectory $folder
 }
-Write-Output 'EXE install, MSI upgrade, downgrade refusal, SHA-256, shortcut and uninstall checks passed.'
+Write-Output 'EXE install, MSI upgrade, same-version refresh, downgrade refusal, SHA-256, shortcut and uninstall checks passed.'
