@@ -1,7 +1,47 @@
-//! Windows ships Segoe MDL2 Assets. Render its glyphs through GPUI's
-//! text system without shipping or rasterizing a separate font.
+//! Windows toolbar icons use Segoe MDL2 Assets and custom GPUI artwork.
 use crate::ui::{Icon, annotation_icon};
-use gpui::{AnyElement, Bounds, canvas, div, fill, point, prelude::*, px, rgb, size};
+use gpui::{
+    AnyElement, Bounds, LineCap, LineJoin, PathBuilder, PathStyle, StrokeOptions, canvas, div,
+    fill, point, prelude::*, px, rgb, size,
+};
+
+// Draw the scan frame and A together so their proportions stay fixed at any DPI.
+fn ocr_icon(color: u32, side: f32) -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            // A 32-unit grid centered on the icon, with one corner mirrored four ways.
+            let unit = px(side / 32.);
+            let center = bounds.center();
+            let at = |x, y| center + point(unit * x, unit * y);
+            let mut path = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+                line_width: side / 16.,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                ..Default::default()
+            }));
+            for (x, y) in [(-1., -1.), (1., -1.), (-1., 1.), (1., 1.)] {
+                path.move_to(at(14. * x, 7. * y));
+                path.line_to(at(14. * x, 11. * y));
+                path.curve_to(at(11. * x, 14. * y), at(14. * x, 14. * y));
+                path.line_to(at(7. * x, 14. * y));
+            }
+
+            path.move_to(at(-7.3, 8.));
+            path.line_to(at(-0.5, -8.));
+            path.line_to(at(0.5, -8.));
+            path.line_to(at(7.3, 8.));
+            path.move_to(at(-5., 3.));
+            path.line_to(at(5., 3.));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, rgb(color));
+            }
+        },
+    )
+    .size(px(side))
+    .flex_none()
+    .into_any_element()
+}
 
 // A checkerboard keeps mosaic distinct from the solid cover beside it.
 fn mosaic_icon(color: u32, side: f32) -> AnyElement {
@@ -27,7 +67,7 @@ fn mosaic_icon(color: u32, side: f32) -> AnyElement {
 pub(crate) fn icon(symbol: Icon, color: u32, side: f32) -> AnyElement {
     let glyph = match symbol {
         Icon::Capture => "\u{e7a8}", // Crop
-        Icon::Ocr => "\u{ee6f}",     // GenericScan
+        Icon::Ocr => return ocr_icon(color, side),
         Icon::AnnotateText => return annotation_icon(color),
         Icon::Pin => "\u{e840}",          // Pinned, diagonal outline
         Icon::Save => "\u{e74e}",         // Save
