@@ -30,6 +30,10 @@ typedef enum : int32_t {
     SRMenuSave = 16,
     SRMenuCopy = 17,
     SRMenuBindingsChanged = 18,
+    SRMenuPinClipboard = 19,
+    SRMenuTogglePins = 20,
+    SRMenuClosePins = 21,
+    SRMenuSettings = 22,
 } SRMenuCommand;
 
 typedef enum : int32_t {
@@ -47,7 +51,26 @@ typedef enum : int32_t {
 } SRDialogKind;
 
 // Status item, keyboard shortcuts and GPUI's borrowed AppKit views.
-void sr_install(void);
+// Normal desktop: only the resident owns system shortcuts and the status item.
+// Pin state changes are delivered on the main thread. Key snapshots are
+// borrowed only for each synchronous call, never retained by the receiver.
+void sr_install_resident(void);
+void sr_install_session(void);
+void sr_session_pin_menu(uint32_t count, bool hidden);
+void sr_session_pins_changed(uint32_t count, bool hidden, bool busy);
+void sr_close_all_pins(void);
+bool sr_pin_io_pending(void);
+void sr_recover_session_menu(void);
+const char *sr_session_global_keys(void);
+void sr_session_apply_global_keys(const char *snapshot);
+// Cold selection transfers logical bounds, never screen pixels. Both xywh
+// arrays are borrowed on the main thread and copied before returning.
+void sr_pick_session_region(void);
+void sr_session_region(uint32_t display, const double screen[4], const double region[4]);
+void sr_capture_session_region(uint32_t display, const double screen[4], const double region[4]);
+void sr_capture_parent(int32_t pid);
+// Return zero unless stdin/stdout are pipes from our own executable.
+int32_t sr_session_parent(void);
 // Live diagnostics only. Main-thread calls borrow a GPUI view for one call.
 bool sr_measure_start(void);
 // Standalone process. Only the manual mode registers Control + 1.

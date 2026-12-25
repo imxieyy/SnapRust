@@ -21,6 +21,7 @@ pub enum Command {
     Settings,
     PinClipboard,
     TogglePins,
+    ClosePins,
     History,
     ClearHistory,
     ToggleHistory,
@@ -102,6 +103,8 @@ pub(crate) enum WindowsCommand {
 }
 
 pub enum Event {
+    #[cfg(target_os = "macos")]
+    Desktop(crate::platform::session::DesktopEvent),
     #[cfg(windows)]
     Session(u32, crate::platform::windows::session::Signal),
     #[cfg(windows)]

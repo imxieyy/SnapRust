@@ -59,10 +59,10 @@ pub(crate) use macos::type_sample;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{
     Surface, active_shortcut, capture_shortcut, choose_ocr_region, close_measurement_pin,
-    draw_sample, install, launcher_tips, measure_cancel_sheet, measure_close_result,
-    measure_pin_visible, measure_result_visible, measure_select_ocr, measure_start,
-    measure_visible, more_tools, overlay, pin_clipboard, report_memory, retry_capture,
-    show_launcher, show_ocr, show_settings, toggle_pins, uninstall,
+    draw_sample, launcher_tips, measure_cancel_sheet, measure_close_result, measure_pin_visible,
+    measure_result_visible, measure_select_ocr, measure_start, measure_visible, more_tools,
+    overlay, pin_clipboard, report_memory, retry_capture, session, show_launcher, show_ocr,
+    show_settings, toggle_pins, uninstall,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

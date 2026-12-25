@@ -4,7 +4,18 @@ use std::ffi::{c_char, c_void};
 
 unsafe extern "C" {
     pub(super) fn SRRunOCRWorker() -> i32;
-    pub(super) fn sr_install();
+    pub(super) fn sr_session_parent() -> i32;
+    pub(super) fn sr_install_resident();
+    pub(super) fn sr_install_session();
+    pub(super) fn sr_session_pin_menu(count: u32, hidden: bool);
+    pub(super) fn sr_close_all_pins();
+    pub(super) fn sr_pin_io_pending() -> bool;
+    pub(super) fn sr_recover_session_menu();
+    pub(super) fn sr_session_global_keys() -> *const c_char;
+    pub(super) fn sr_session_apply_global_keys(snapshot: *const c_char);
+    pub(super) fn sr_pick_session_region();
+    pub(super) fn sr_capture_session_region(display: u32, screen: *const f64, region: *const f64);
+    pub(super) fn sr_capture_parent(pid: i32);
     pub(super) fn sr_measure_start() -> bool;
     pub(super) fn sr_measure_picker_start(manual: bool) -> bool;
     pub(super) fn sr_measure_visible(view: *mut c_void, sheet: bool) -> bool;

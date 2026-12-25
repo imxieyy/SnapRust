@@ -31,6 +31,7 @@ mod callbacks;
 mod codes;
 mod ffi;
 mod pixels;
+pub(crate) mod session;
 mod shortcuts;
 mod surface;
 pub(crate) use surface::Surface;
@@ -120,10 +121,6 @@ pub fn close_measurement_pin() {
 pub fn report_memory() {
     // SAFETY: Reads only the running process's aggregate memory counters.
     unsafe { ffi::sr_report_memory() }
-}
-
-pub fn install() {
-    unsafe { ffi::sr_install() }
 }
 
 pub fn uninstall() {
@@ -403,6 +400,9 @@ pub(crate) fn run() {
     if mode == Some("--ocr-worker") {
         std::process::exit(run_ocr_worker());
     }
+    if mode == Some(session::ARG) && !session::validate_parent() {
+        std::process::exit(1);
+    }
     let app = gpui_platform::application();
 
     #[cfg(feature = "visual-test")]
@@ -436,6 +436,10 @@ pub(crate) fn run() {
 
     // On macOS this selects the accessory policy before AppKit starts.
     // Only an explicit menu command opens the floating toolbar.
-    app.with_windowing(gpui::WindowingRequest::Headless)
-        .run(crate::app::run);
+    let app = app.with_windowing(gpui::WindowingRequest::Headless);
+    if mode == Some(session::ARG) {
+        app.run(crate::app::run_session);
+    } else {
+        app.run(session::resident);
+    }
 }

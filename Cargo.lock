@@ -4663,6 +4663,8 @@ dependencies = [
  "raw-window-handle",
  "regex",
  "rqrr",
+ "serde",
+ "serde_json",
  "snaprust-core",
  "tempfile",
  "windows 0.62.2",

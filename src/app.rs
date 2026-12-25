@@ -2,7 +2,7 @@
 #[cfg(target_os = "macos")]
 mod desktop;
 #[cfg(target_os = "macos")]
-pub(crate) use desktop::{editor_options, run};
+pub(crate) use desktop::{editor_options, run, run_session};
 #[cfg(windows)]
 mod file;
 #[cfg(windows)]

@@ -2,7 +2,6 @@
 #import "MenuItem.h"
 #import "PinController.h"
 #import <Carbon/Carbon.h>
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 NSScreen *SRCurrentScreen(void) {
     NSPoint mouse = NSEvent.mouseLocation;
@@ -240,20 +239,7 @@ NSVisualEffectView *SRPinHUD(NSRect bounds) {
 
 - (void)copyPin:(id)sender { [_controller exportImage:_image toURL:nil]; }
 
-- (void)savePin:(id)sender {
-    NSSavePanel *panel = [NSSavePanel savePanel];
-    panel.allowedContentTypes = @[UTTypePNG];
-    NSDateFormatter *date = [NSDateFormatter new];
-    date.dateFormat = @"yyyy-MM-dd HH.mm.ss";
-    panel.nameFieldStringValue = [NSString stringWithFormat:@"贴图 %@.png", [date stringFromDate:NSDate.date]];
-    panel.level = NSFloatingWindowLevel + 1;
-    [NSApp activate];
-    [panel beginWithCompletionHandler:^(NSModalResponse result) {
-        if (result == NSModalResponseOK && panel.URL) {
-            [self->_controller exportImage:self->_image toURL:panel.URL];
-        }
-    }];
-}
+- (void)savePin:(id)sender { [_controller saveImage:_image]; }
 
 - (void)closePin:(id)sender { [_controller closePanel:self.window]; }
 

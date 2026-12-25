@@ -45,6 +45,7 @@ static NSData *SRPNGData(CGImageRef image) {
     __weak NSWindow *_pendingFocus;
     NSPanel *_toast;
     NSUInteger _copySerial;
+    NSUInteger _pendingOperations;
 }
 
 - (instancetype)init {
@@ -67,32 +68,76 @@ static NSData *SRPNGData(CGImageRef image) {
     _pins = nil;
 }
 
+- (BOOL)hasPendingOperations { return _pendingOperations != 0; }
+
+- (void)beginOperation {
+    ++_pendingOperations;
+    [self pinsChanged];
+}
+
+- (void)finishOperation {
+    NSAssert(_pendingOperations, @"Unbalanced pin operation");
+    --_pendingOperations;
+    [self pinsChanged];
+}
+
+- (void)chooseSaveDestination:(void (^)(NSURL *))finish {
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.allowedContentTypes = @[UTTypePNG];
+    NSDateFormatter *date = [NSDateFormatter new];
+    date.dateFormat = @"yyyy-MM-dd HH.mm.ss";
+    panel.nameFieldStringValue = [NSString stringWithFormat:@"贴图 %@.png", [date stringFromDate:NSDate.date]];
+    panel.level = NSFloatingWindowLevel + 1;
+    [NSApp activate];
+    [panel beginWithCompletionHandler:^(NSModalResponse result) {
+        finish(result == NSModalResponseOK ? panel.URL : nil);
+    }];
+}
+
+- (void)saveImage:(CGImageRef)image {
+    if (!_pins || !image) return;
+    // This standalone panel can outlive every pin. Keep only the original
+    // pixels, and start the export before ending the panel's main-thread task.
+    CGImageRetain(image);
+    [self beginOperation];
+    [self chooseSaveDestination:^(NSURL *destination) {
+        if (destination && self->_pins) [self exportImage:image toURL:destination];
+        CGImageRelease(image);
+        [self finishOperation];
+    }];
+}
+
+- (void)finishCopy:(NSData *)png request:(NSUInteger)request change:(NSInteger)change {
+    // Do not overwrite a newer copy, including copies made in other apps.
+    if (request != _copySerial) return;
+    NSPasteboard *board = NSPasteboard.generalPasteboard;
+    if (board.changeCount != change) {
+        [self notify:@"剪贴板已有新内容，请重新复制贴图"];
+        return;
+    }
+    if (png) [board clearContents];
+    BOOL copied = png && [board setData:png forType:NSPasteboardTypePNG];
+    [self notify:copied ? @"贴图已复制" : @"复制失败，请重试或另存图片"];
+}
+
 // Export the original pixels. The panel, hover buttons, scale and alpha never
 // participate in rendering the output. Retain the image until encoding finishes.
 - (void)exportImage:(CGImageRef)image toURL:(NSURL *)destination {
     NSUInteger request = destination ? 0 : ++_copySerial;
     NSInteger change = destination ? 0 : NSPasteboard.generalPasteboard.changeCount;
     CGImageRetain(image);
+    [self beginOperation];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSData *png = SRPNGData(image);
         CGImageRelease(image);
         BOOL ok = png && (!destination || [png writeToURL:destination options:NSDataWritingAtomic error:nil]);
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!self->_pins) return;
-            if (destination) {
+            if (self->_pins && destination) {
                 [self notify:ok ? @"已保存贴图" : @"保存失败，请换个文件夹重试"];
-                return;
+            } else if (self->_pins) {
+                [self finishCopy:png request:request change:change];
             }
-            // Do not overwrite a newer copy, including copies made in other apps.
-            if (request != self->_copySerial) return;
-            NSPasteboard *board = NSPasteboard.generalPasteboard;
-            if (board.changeCount != change) {
-                [self notify:@"剪贴板已有新内容，请重新复制贴图"];
-                return;
-            }
-            if (ok) [board clearContents];
-            BOOL copied = ok && [board setData:png forType:NSPasteboardTypePNG];
-            [self notify:copied ? @"贴图已复制" : @"复制失败，请重试或另存图片"];
+            [self finishOperation];
         });
     });
 }
@@ -107,6 +152,11 @@ static NSData *SRPNGData(CGImageRef image) {
         [self notify:@"剪贴板没有图片，请先复制一张图片"];
         return;
     }
+    [self decodeClipboardImage:data];
+}
+
+- (void)decodeClipboardImage:(NSData *)data {
+    [self beginOperation];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
         NSDictionary *options = @{(__bridge NSString *)kCGImageSourceShouldCacheImmediately: @YES};
@@ -118,6 +168,7 @@ static NSData *SRPNGData(CGImageRef image) {
                 [self notify:@"图片无法贴到桌面，请检查显示器或更换图片重试"];
             }
             if (image) CGImageRelease(image);
+            [self finishOperation];
         });
     });
 }
@@ -226,7 +277,7 @@ static NSData *SRPNGData(CGImageRef image) {
 }
 
 - (void)pinsChanged {
-    if (_onChange) _onChange(_pins.count, self.hasHiddenPins);
+    if (_onChange) _onChange(_pins.count, self.hasHiddenPins, _pins.count || self.hasPendingOperations);
 }
 
 - (void)toggleVisibility {

@@ -202,30 +202,142 @@ static void testHoverTools(void) {
 static void testPinMenuState(void) {
     __block NSUInteger count = 0;
     __block BOOL hidden = NO;
-    pins.onChange = ^(NSUInteger total, BOOL anyHidden) {
+    __block BOOL busy = NO;
+    pins.onChange = ^(NSUInteger total, BOOL anyHidden, BOOL inUse) {
         count = total;
         hidden = anyHidden;
+        busy = inUse;
     };
     TestPanel *first = newPin(nil);
     TestPanel *second = newPin(nil);
-    assert(count == 2 && !hidden);
+    assert(count == 2 && !hidden && busy && !pins.hasPendingOperations);
     [pins toggleVisibility];
-    assert(count == 2 && hidden);
+    assert(count == 2 && hidden && busy && !pins.hasPendingOperations);
     [pins toggleVisibility];
     assert(count == 2 && !hidden);
     [pins closePanel:first];
-    assert(count == 1 && second.visible);
+    assert(count == 1 && second.visible && busy);
     [pins closeAll];
-    assert(count == 0 && !hidden);
+    assert(count == 0 && !hidden && !busy);
     pins.onChange = nil;
     drain();
 }
 
-// Intercept the export at the controller boundary. Never use the pasteboard.
-@interface SRPinView (Tests)
-- (void)copyPin:(id)sender;
+// Exercise the real background encode and decode queues with synthetic bytes.
+// No system pasteboard, toast or visible panel is involved.
+@interface SRPinController (Tests)
+- (void)decodeClipboardImage:(NSData *)data;
 @end
 
+@interface SRPinView (Tests)
+- (void)copyPin:(id)sender;
+- (void)savePin:(id)sender;
+@end
+
+@interface SessionProbe : SRPinController
+@property NSUInteger completions;
+@property(nonatomic, copy) void (^saveResponse)(NSURL *);
+@end
+
+@implementation SessionProbe
+// Keep the real controller and view lifecycle, but never show NSSavePanel.
+- (void)chooseSaveDestination:(void (^)(NSURL *))finish {
+    assert(NSThread.isMainThread && self.hasPendingOperations && !self.saveResponse);
+    self.saveResponse = finish;
+}
+- (void)respondToSave:(NSURL *)file {
+    void (^finish)(NSURL *) = self.saveResponse;
+    self.saveResponse = nil;
+    finish(file);
+}
+- (void)notify:(NSString *)message {
+    assert(NSThread.isMainThread && message.length);
+    ++_completions;
+}
+- (BOOL)showImage:(CGImageRef)image frame:(NSRect)frame closing:(NSWindow *)source {
+    assert(NSThread.isMainThread && image && CGImageGetWidth(image) == 2 && CGImageGetHeight(image) == 2);
+    ++_completions;
+    return YES;
+}
+@end
+
+static void beginPinSave(SessionProbe *probe) {
+    @autoreleasepool {
+        CGDataProviderRef provider = makeProvider(NULL, 2 * 2 * 4, NULL);
+        CGImageRef image = SRCreatePinImage(provider, 2, 2);
+        CGDataProviderRelease(provider);
+        TestPanel *pin = panel();
+        SRPinView *view = [[SRPinView alloc] initWithImage:image frame:pin.frame controller:probe];
+        CGImageRelease(image);
+        pin.contentView = view;
+        [probe trackPin:pin closing:nil];
+        [view savePin:nil];
+        [probe closeAll];
+        pin.contentView = nil;
+    }
+    assert(probe.saveResponse && probe.hasPendingOperations);
+}
+
+static void testPendingSavePanel(void) {
+    SessionProbe *probe = [SessionProbe new];
+    __weak SessionProbe *owner = probe;
+    __block NSUInteger idle = 0;
+    probe.onChange = ^(NSUInteger count, BOOL hidden, BOOL busy) {
+        assert(NSThread.isMainThread && !hidden);
+        assert(busy == (count != 0 || owner.hasPendingOperations));
+        if (!busy) ++idle;
+    };
+    beginPinSave(probe);
+    assert(!idle);
+    [probe respondToSave:nil];
+    assert(idle == 1 && !probe.hasPendingOperations && !probe.completions);
+
+    beginPinSave(probe);
+    NSURL *file = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
+        URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    [probe respondToSave:file];
+    // No idle notification between the panel and the background file write.
+    assert(idle == 1 && probe.hasPendingOperations);
+    for (int i = 0; i < 100 && probe.hasPendingOperations; ++i)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+    NSData *encoded = [NSData dataWithContentsOfURL:file];
+    assert([NSFileManager.defaultManager removeItemAtURL:file error:nil]);
+    assert(encoded.length && idle == 2 && !probe.hasPendingOperations && probe.completions == 1);
+    [probe invalidate];
+}
+
+static void testPendingPinOperations(void) {
+    SessionProbe *probe = [SessionProbe new];
+    __weak SessionProbe *owner = probe;
+    __block BOOL busy = NO;
+    probe.onChange = ^(NSUInteger count, BOOL hidden, BOOL inUse) {
+        assert(NSThread.isMainThread && !hidden);
+        if (!inUse) assert(count == 0 && owner.completions >= 2);
+        busy = inUse;
+    };
+    [probe trackPin:panel() closing:nil];
+    CGDataProviderRef provider = makeProvider(NULL, 2 * 2 * 4, NULL);
+    CGImageRef image = SRCreatePinImage(provider, 2, 2);
+    CGDataProviderRelease(provider);
+    NSURL *file = [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
+    file = [file URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    [probe exportImage:image toURL:file];
+    CGImageRelease(image);
+    [probe decodeClipboardImage:[@"invalid" dataUsingEncoding:NSUTF8StringEncoding]];
+    [probe closeAll];
+    assert(busy && probe.hasPendingOperations && !probe.completions);
+    for (int i = 0; i < 100 && busy; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+    NSData *encoded = [NSData dataWithContentsOfURL:file];
+    assert([NSFileManager.defaultManager removeItemAtURL:file error:nil]);
+    assert(encoded.length && !busy && probe.completions == 2);
+    [probe decodeClipboardImage:encoded];
+    assert(busy && probe.hasPendingOperations);
+    for (int i = 0; i < 100 && busy; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+    assert(!busy && !probe.hasPendingOperations && probe.completions == 3);
+    [probe invalidate];
+}
+
+// Intercept the export at the controller boundary. Never use the pasteboard.
 @interface ExportProbe : SRPinController
 @property (nonatomic, assign) CGImageRef original;
 @end
@@ -329,6 +441,8 @@ int main(void) {
         pins = [SRPinController new];
         testPinSource();
         testPinMenuState();
+        testPendingSavePanel();
+        testPendingPinOperations();
         testHoverTools();
         testSourceHandoff(NSPopUpMenuWindowLevel);
         testSourceHandoff(NSNormalWindowLevel);
@@ -337,7 +451,7 @@ int main(void) {
         testFocusGuards();
         [pins invalidate];
         pins = nil;
-        puts("PASS: Pin pixel lifetime, menu state, Escape, focus handoff, multiple pins, modifiers and repeat");
+        puts("PASS: Pin lifetime, save panel, session activity, menu state, Escape, focus handoff, multiple pins and modifiers");
     }
     return 0;
 }

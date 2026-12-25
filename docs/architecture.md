@@ -8,7 +8,7 @@ SnapRust 在同一个 Cargo 工作区维护两个包。[snaprust-core](../crates
 |---|---|---|
 | 编译目标 | [Cargo.toml](../Cargo.toml)、[build.rs](../build.rs) | 按目标选择依赖，仅 macOS 编译 `native/macos` 下的 Objective-C 并链接系统框架 |
 | 平台接口 | [platform.rs](../src/platform.rs) | 按目标导出后端，定义编辑器能调用的服务及其参数 |
-| macOS 桌面 | [macos/mod.rs](../src/platform/macos/mod.rs) → [app/desktop.rs](../src/app/desktop.rs) | 菜单栏、全局快捷键、捕获会话、历史和多屏变化 |
+| macOS 桌面 | [macos/mod.rs](../src/platform/macos/mod.rs) → [resident.rs](../src/platform/macos/session/resident.rs) → [app/desktop.rs](../src/app/desktop.rs) | 菜单栏、全局快捷键、捕获会话、历史和多屏变化 |
 | Windows 桌面 | [windows/mod.rs](../src/platform/windows/mod.rs) → [session.rs](../src/platform/windows/session.rs) → [app/windows.rs](../src/app/windows.rs) | 托盘生命周期、按需启动的界面进程、单屏截图、对话框和导出回复 |
 | Windows 文件预览 | [app/file.rs](../src/app/file.rs) | 选取 PNG、后台解码、设置窗口尺寸 |
 | 共享交互 | [Editor](../src/ui/editor.rs)、[工具栏](../src/ui/editor/view/toolbar.rs)、[键盘](../src/ui/editor/keyboard.rs) | 维护本次编辑状态、显示预览、派发动作 |
@@ -20,12 +20,20 @@ SnapRust 在同一个 Cargo 工作区维护两个包。[snaprust-core](../crates
 
 ## macOS 上的一次截图
 
-1. [macOS 入口](../src/platform/macos/mod.rs) 先区分识别子进程、诊断入口和普通启动。普通启动使用菜单栏应用模式。[桌面事件循环](../src/app/desktop.rs) 安装状态栏图标和快捷键，监听显示器变化。只有菜单栏的「打开 SnapRust」命令会主动显示[浮动工具栏](../src/ui/home/launcher.rs)。
+1. [macOS 入口](../src/platform/macos/mod.rs) 区分菜单栏、界面、独立识别进程和诊断模式。[菜单栏进程](../src/platform/macos/session/resident.rs) 独占状态栏、全局快捷键和设置。[界面进程](../src/app/desktop.rs) 处理浮动工具栏、编辑器、贴图与历史。只有「打开 SnapRust」命令会主动显示[浮动工具栏](../src/ui/home/launcher.rs)。
 2. 按 Control + 1 时，[原生快捷键](../native/macos/desktop/Shortcuts.m) 通过 [Desktop.m](../native/macos/Desktop.m) 调用 `sr_command`，Rust 将它转换为 `Command::Capture(StartMode::Select)`。点击浮动条的取景框也发送同一个命令。
-3. `SnapRust::handle_command` 在已有编辑器时优先激活它。[StartMode::editor_capture](../crates/snaprust-core/src/actions.rs) 将自由框选映射为 `ChooseRegion`，整屏截图映射为 `FullDisplay`。独立 OCR 单独处理。自由框选和独立 OCR 共用[透明选区层](../native/macos/OCRSelection.m)。它只读取窗口位置，确认前不申请权限、不读取屏幕像素。取消时清空待处理请求。独立 OCR 的 `StandaloneOcr` 还会跟踪结果面板，直到关闭或失败。
+3. 没有界面进程时，菜单栏进程直接显示透明框选层。用户仍在框选时，约 80 ms 后开始准备界面进程。按 Esc 取消时会停止准备或释放新进程。只有确认有效区域并检查权限后才发送显示器编号和两个逻辑矩形。界面进程复查显示器和已有授权后截取该区域。当界面进程已经存在时，`SnapRust::handle_command` 在已有编辑器时优先激活它。[StartMode::editor_capture](../crates/snaprust-core/src/actions.rs) 将自由框选映射为 `ChooseRegion`，整屏截图映射为 `FullDisplay`。独立 OCR 单独处理。自由框选和独立 OCR 共用[透明选区层](../native/macos/OCRSelection.m)。它只读取窗口位置，确认前不申请权限、不读取屏幕像素。取消时清空待处理请求。独立 OCR 的 `StandaloneOcr` 还会跟踪结果面板，直到关闭或失败。
 4. [Capture.m](../native/macos/Capture.m) 把确认的矩形换算为 ScreenCaptureKit 的 `sourceRect`，只截取对应像素，排除自己的窗口。[sr_captured](../src/platform/macos/callbacks.rs) 记录底图左上角和整个显示器的像素尺寸，优先创建共享底图。即使权限被拒绝，`finish_capture` 也会清空请求。
 5. `finish_capture` 把图像、窗口参数、会话编号和启动模式交给 [open_editor](../src/app.rs)，再由原生层把窗口放到目标显示器。自由框选完成后以 `StartMode::Full` 选中全部已捕获像素，无需再选一次。只有在 [pointer.rs](../src/ui/editor/pointer.rs) 确认的新范围超出已有像素时才进入 `Recapturing`。回调匹配会话、屏幕、尺寸和选区后更新底图，失败时恢复上次有效选区。
 6. 点击图钉或按 P，`Action::Pin` 调用 [pin_selection](../src/ui/editor/effects.rs)。`selection_or_target` 优先返回已确定的选区，否则取指针下的窗口，找不到窗口时使用已捕获图像的边界。贴图位置和[像素合成](../crates/snaprust-core/src/paint.rs) 共用这一次选区计算。[PinController.m](../native/macos/desktop/PinController.m) 创建贴图成功后，编辑器才登记历史并关闭。
+
+### 菜单栏与界面进程
+
+[会话管道](../src/platform/macos/session/pipe.rs) 只传命令、矩形、快捷键快照、贴图状态和回执。界面进程启动前校验父进程的可执行文件路径和两根匿名管道。帧长上限为 4096 字节。菜单栏进程只在主线程读取快捷键状态，按序发送到界面进程。选区和重抓时同时排除这两个进程的窗口。贴图和来源窗口留在同一界面进程，焦点交接不跨进程。
+
+所有 GPUI 窗口已关闭且没有捕获请求、导出任务、贴图或历史图片时，界面进程设置一次性 4 秒定时器。旧定时器不能关闭新会话。菜单栏进程只接受当前进程对应的空闲通知，且已处理的消息数必须等于已发送的消息数。回收时关闭输入管道，后台线程等子进程退出，不轮询空闲状态。
+
+隐藏贴图、独立保存面板及仍在进行的读写会阻止空闲退出。历史开关由菜单栏进程保留，图像只在界面进程内存中。清空图片后允许回收，下次启动恢复开关。若主进程意外断连且仍有窗口或贴图，界面进程提供临时菜单，避免自动展示已隐藏的内容。
 
 ### 为什么 Pin 后要等源窗口关闭
 
@@ -110,7 +118,7 @@ macOS 真实截图优先使用 [IOSurface](../src/platform/macos/surface.rs)，�
 
 [图像所有权](../src/platform/macos/pixels.rs) 通过 Core Graphics 数据提供者桥接。定位文字时，无标注的选区取自冻结图，有标注的选区先合成为 RGBA。贴图持有裁剪后的原图，最后一个使用者释放提供者时，回调会归还对应的 Rust 引用。
 
-[VisionBuffer.h](../native/macos/VisionBuffer.h) 统一管理文字定位和识别所用的 BGRA 像素缓冲。主进程在 Vision 队列上把选区按原分辨率画入缓冲区，减少定位期间的临时内存。缓冲区准备失败时，仍可用原来的 CGImage 定位。
+[VisionBuffer.h](../native/macos/VisionBuffer.h) 统一管理文字定位和识别所用的 BGRA 像素缓冲。界面进程在 Vision 队列上把选区按原分辨率画入缓冲区，减少定位期间的临时内存。缓冲区准备失败时，仍可用原来的 CGImage 定位。
 
 [大缓冲区分配](../src/platform/macos/buffers.rs) 仅用于 macOS 进程中对齐为 1、大小至少为 4 MiB 的字节缓冲区。新建时要求清零的缓冲区使用匿名映射，释放时直接归还给系统。普通分配与后续扩容使用系统分配器，避免 PNG 编码反复复制大块内存。两种分配均在可用范围外预留一个字节区分释放方式。
 
@@ -121,9 +129,9 @@ macOS 真实截图优先使用 [IOSurface](../src/platform/macos/surface.rs)，�
 ### OCR 进程的启动与回收
 
 - 进入独立 OCR 或截图内选字时，[Vision.m](../native/macos/Vision.m) 把准备请求放到串行队列。新进程先用 96 × 48 的白色缓冲让 Vision 加载模型。空白图不经过用户选区管道，结果也不发送给应用。直接提交的识别请求若没有可复用进程，会直接处理真实选区。
-- 主进程收到结果后读取一次子进程的物理占用。输入达到 2,097,152 像素或子进程超过 96 MiB 时，立即关闭输入端，减少与贴图和保存操作同时占用内存的时间。读不到计数器时沿用原来的像素阈值。阈值只决定是否复用，无法限制 Vision 运行中的峰值。
+- 界面进程收到结果后读取一次识别进程的物理占用。输入达到 2,097,152 像素或子进程超过 96 MiB 时，立即关闭输入端，减少与贴图和保存操作同时占用内存的时间。读不到计数器时沿用原来的像素阈值。阈值只决定是否复用，无法限制 Vision 运行中的峰值。
 - 回收后 3 秒内，下一次成功交给编辑器的新截图可触发一次空白图预热。普通启动、未确认的截图、取消截图和选区调整不会触发这条路径。串行队列按请求入队时间和执行时间共同判断，跳过等候旧识别期间提交的截图。截图自身不延长复用期。
-- 低占用的小图请求可复用进程，空闲约 3 秒后关闭。每次准备或复用都会更新定时器编号，过期回调不会关闭另一个请求。预热超时且没有随后的正式请求时会终止预热进程。启动或通信失败会退回进程内识别。文字定位、扫码和敏感信息检测仍在主进程。
+- 低占用的小图请求可复用进程，空闲约 3 秒后关闭。每次准备或复用都会更新定时器编号，过期回调不会关闭另一个请求。预热超时且没有随后的正式请求时会终止预热进程。启动或通信失败会退回进程内识别。文字定位、扫码和敏感信息检测仍在界面进程。
 
 ## 回调、导出与历史
 

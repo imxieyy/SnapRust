@@ -9,6 +9,64 @@
 
 typedef struct { uint8_t r, g, b, a; } RGBA;
 
+static void sessionRegionGeometry(void) {
+    double screen[] = {-1440, -180, 1440, 900};
+    double region[] = {25.5, 102, 151.5, 80.5};
+    CaptureRequest request;
+    assert(sessionRequest(42, screen, region, &request));
+    // The parent and child can discard their wire buffers immediately.
+    screen[0] = 0;
+    region[0] = 0;
+    assert(request.kind == SelectedRegion && request.displayID == 42 && request.token == 0);
+    assert(CGRectEqualToRect(request.screen, CGRectMake(-1440, -180, 1440, 900)));
+    SCStreamConfiguration *config = [SCStreamConfiguration new];
+    PixelRegion pixels;
+    assert(configureCapture(config, request, 2, &pixels));
+    assert(CGRectEqualToRect(config.sourceRect, CGRectMake(25.5, 102, 151.5, 80.5)));
+    assert(CGRectEqualToRect(pixels.crop, CGRectMake(51, 204, 303, 161)));
+
+    assert(!sessionRequest(0, screen, region, &request));
+    assert(!sessionRequest(42, NULL, region, &request));
+    assert(!sessionRequest(42, screen, NULL, &request));
+    region[0] = -1;
+    assert(!sessionRequest(42, screen, region, &request));
+    region[0] = 1440 - region[2];
+    assert(sessionRequest(42, screen, region, &request));
+    region[0] += 0.5;
+    assert(!sessionRequest(42, screen, region, &request));
+    region[0] = 0;
+    region[2] = 0;
+    assert(!sessionRequest(42, screen, region, &request));
+    region[2] = INFINITY;
+    assert(!sessionRequest(42, screen, region, &request));
+    region[2] = 1;
+    screen[0] = NAN;
+    assert(!sessionRequest(42, screen, region, &request));
+    screen[0] = 0;
+    screen[2] = INFINITY;
+    assert(!sessionRequest(42, screen, region, &request));
+}
+
+static void sessionWindowOwners(void) {
+    // Feed the picker only synthetic window metadata, without querying Quartz.
+    CGRect screen = CGRectMake(-1440, -180, 1440, 900);
+    CGRect frame = CGRectMake(-1410, -130, 80, 60);
+    NSMutableDictionary *window = [@{
+        (__bridge NSString *)kCGWindowLayer: @0,
+        (__bridge NSString *)kCGWindowAlpha: @1,
+        (__bridge NSString *)kCGWindowBounds: CFBridgingRelease(CGRectCreateDictionaryRepresentation(frame)),
+    } mutableCopy];
+    NSString *key = (__bridge NSString *)kCGWindowOwnerPID;
+    window[key] = @(getpid());
+    assert(CGRectIsNull(selectableWindowFrame(window, screen)));
+    window[key] = @(getppid());
+    assert(CGRectEqualToRect(selectableWindowFrame(window, screen), CGRectMake(30, 50, 80, 60)));
+    sr_capture_parent(getppid());
+    assert(CGRectIsNull(selectableWindowFrame(window, screen)));
+    window[key] = @(INT32_MAX);
+    assert(CGRectEqualToRect(selectableWindowFrame(window, screen), CGRectMake(30, 50, 80, 60)));
+}
+
 static void selectedRegionGeometry(void) {
     // The display has a negative global origin. The picker, sourceRect and
     // callback pixel origin all use display-local top-left coordinates.
@@ -157,6 +215,8 @@ static void invalidInput(void) {
 
 int main(void) {
     @autoreleasepool {
+        sessionRegionGeometry();
+        sessionWindowOwners();
         selectedRegionGeometry();
         noImplicitFullDisplay();
         invalidInput();

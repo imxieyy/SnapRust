@@ -149,6 +149,15 @@ pub(crate) fn binding(index: usize) -> String {
     BINDINGS.with_borrow(|bindings| bindings.chords.get(index).cloned().unwrap_or_default())
 }
 
+// A UI session uses the resident's live bindings, including explicit unbindings.
+// It never modifies the preferences owned by the status item.
+#[cfg(target_os = "macos")]
+pub(crate) fn apply_snapshot(chords: [String; COUNT]) {
+    if chords.iter().all(|chord| validate(chord).is_ok()) {
+        BINDINGS.set(Bindings { chords });
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn reload() {
     BINDINGS.set(Bindings::load(|id| {

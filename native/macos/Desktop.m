@@ -1,5 +1,5 @@
-// The desktop owns the status menu, pin windows and shortcuts on the main
-// thread. Rust receives menu commands through its GPUI event queue.
+// AppKit operations stay on the main thread. In split mode the resident
+// owns the status menu and hotkeys, and the UI session owns all pin windows.
 #import "SnapRust.h"
 #import "desktop/PickerProbe.h"
 #import <libproc.h>
@@ -13,9 +13,15 @@
 #import "desktop/Shortcuts.h"
 #import "desktop/StatusIcon.h"
 
-// Clipboard and visibility actions are handled entirely by the native pin controller.
+typedef NS_ENUM(NSUInteger, SRDesktopRole) {
+    SRResidentDesktop,
+    SRSessionDesktop,
+};
+
 static const SRMenuCommand commandForKey[] = {
     [SRCaptureKey] = SRMenuCapture,
+    [SRClipboardKey] = SRMenuPinClipboard,
+    [SRToggleKey] = SRMenuTogglePins,
     [SROCRKey] = SRMenuOCR,
     [SRAnnotateKey] = SRMenuAnnotate,
     [SRPinKey] = SRMenuPin,
@@ -29,10 +35,14 @@ static const SRMenuCommand commandForKey[] = {
 };
 
 @interface SRDesktop : NSObject <SRShortcutTarget>
+@property (nonatomic, readonly) SRDesktopRole role;
 @property (nonatomic, readonly) SRPinController *pins;
 @property (nonatomic, readonly) SRShortcuts *shortcuts;
-- (void)install;
+- (void)install:(SRDesktopRole)role;
 - (void)uninstall;
+- (void)offerRecoveryMenu;
+- (void)updatePinMenu:(NSUInteger)count hidden:(BOOL)hidden;
+- (void)applyGlobalKeys:(NSString *)snapshot;
 - (NSMenu *)moreToolsMenu;
 - (void)showSettings:(id)sender;
 @end
@@ -45,12 +55,8 @@ static const SRMenuCommand commandForKey[] = {
     NSMenuItem *_closeAll;
 }
 
-- (void)install {
-    _pins = [SRPinController new];
-    _shortcuts = [SRShortcuts new];
-    _status = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
-    _status.button.image = SRStatusIcon();
-    _status.button.toolTip = _status.button.image.accessibilityDescription;
+- (void)install:(SRDesktopRole)role {
+    _role = role;
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"SnapRust"];
     menu.autoenablesItems = NO;
 
@@ -61,11 +67,27 @@ static const SRMenuCommand commandForKey[] = {
     _clipboard.tag = SRClipboardKey;
     _visibility.tag = SRToggleKey;
     _closeAll = SRAddMenuItem(menu, @"关闭全部贴图", @"xmark.rectangle", self, @selector(closeAll:));
-    __weak SRDesktop *owner = self;
-    _pins.onChange = ^(NSUInteger count, BOOL hidden) {
-        [owner updatePinMenu:count hidden:hidden];
-    };
     [self updatePinMenu:0 hidden:NO];
+    if (role != SRResidentDesktop) {
+        _pins = [SRPinController new];
+        __weak SRDesktop *owner = self;
+        _pins.onChange = ^(NSUInteger count, BOOL hidden, BOOL busy) {
+            [owner updatePinMenu:count hidden:hidden];
+            if (role == SRSessionDesktop) sr_session_pins_changed((uint32_t)count, hidden, busy);
+        };
+        [_pins observeScreens];
+    }
+
+    // A session copies the pin menu items into its More menu. Only the
+    // resident may read system registrations or acquire Carbon handles.
+    if (role == SRSessionDesktop) {
+        _shortcuts = [[SRShortcuts alloc] initWithDefaults:nil];
+        return;
+    }
+    _shortcuts = [SRShortcuts new];
+    _status = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+    _status.button.image = SRStatusIcon();
+    _status.button.toolTip = _status.button.image.accessibilityDescription;
 
     [menu addItem:NSMenuItem.separatorItem];
     NSMenu *history = [[NSMenu alloc] initWithTitle:@"截图历史"];
@@ -82,13 +104,34 @@ static const SRMenuCommand commandForKey[] = {
     [menu addItem:NSMenuItem.separatorItem];
     SRAddMenuItem(menu, @"退出 SnapRust", @"power", self, @selector(command:)).tag = SRMenuQuit;
     _status.menu = menu;
-    [_pins observeScreens];
+}
+
+// If the resident unexpectedly quits, leave hidden references hidden.
+// The user can still show or close them without another global hotkey.
+- (void)offerRecoveryMenu {
+    if (_role != SRSessionDesktop || _status) return;
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"SnapRust"];
+    menu.autoenablesItems = NO;
+    [_visibility.menu removeItem:_visibility];
+    [_closeAll.menu removeItem:_closeAll];
+    [menu addItem:_visibility];
+    [menu addItem:_closeAll];
+    SRAddMenuItem(menu, @"退出 SnapRust", @"power", self, @selector(command:)).tag = SRMenuQuit;
+    _status = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+    _status.button.image = SRStatusIcon();
+    _status.menu = menu;
 }
 
 - (void)uninstall {
     [_shortcuts uninstall];
-    [NSStatusBar.systemStatusBar removeStatusItem:_status];
+    if (_status) [NSStatusBar.systemStatusBar removeStatusItem:_status];
     [_pins invalidate];
+}
+
+- (void)applyGlobalKeys:(NSString *)snapshot {
+    if (_role != SRSessionDesktop || ![_shortcuts applySnapshot:snapshot]) return;
+    SRDisplayChord(_clipboard, [_shortcuts activeBindingAtIndex:SRClipboardKey]);
+    SRDisplayChord(_visibility, [_shortcuts activeBindingAtIndex:SRToggleKey]);
 }
 
 - (void)updatePinMenu:(NSUInteger)count hidden:(BOOL)hidden {
@@ -101,6 +144,10 @@ static const SRMenuCommand commandForKey[] = {
 }
 
 - (void)showSettings:(id)sender {
+    if (_role == SRSessionDesktop) {
+        sr_command(SRMenuSettings);
+        return;
+    }
     if (!_settings) _settings = [[SRShortcutSettings alloc] initWithShortcuts:self.shortcuts];
     [_settings show];
 }
@@ -161,7 +208,10 @@ static const SRMenuCommand commandForKey[] = {
 
 - (void)keyItem:(NSMenuItem *)item { [self runAction:(SRShortcutAction)item.tag]; }
 
-- (void)closeAll:(id)sender { [_pins closeAll]; }
+- (void)closeAll:(id)sender {
+    if (_role == SRResidentDesktop) sr_command(SRMenuClosePins);
+    else [_pins closeAll];
+}
 
 - (void)invokeKey:(SRShortcutAction)action chord:(NSString *)chord {
     // Carbon consumes registered shortcuts before the recorder receives keyDown.
@@ -173,8 +223,8 @@ static const SRMenuCommand commandForKey[] = {
 }
 
 - (void)runAction:(SRShortcutAction)action {
-    if (action == SRClipboardKey) [_pins pinClipboard];
-    else if (action == SRToggleKey) [_pins toggleVisibility];
+    if (_pins && action == SRClipboardKey) [_pins pinClipboard];
+    else if (_pins && action == SRToggleKey) [_pins toggleVisibility];
     else if (action <= SRHistoryKey) {
         [_pins dismissToast];
         sr_command(commandForKey[action]);
@@ -225,10 +275,28 @@ void sr_report_memory(void) {
     }
 }
 
-void sr_install(void) {
+static void installDesktop(SRDesktopRole role) {
     if (desktop || pickerProbe) return;
     desktop = [SRDesktop new];
-    [desktop install];
+    [desktop install:role];
+}
+
+void sr_install_resident(void) { installDesktop(SRResidentDesktop); }
+void sr_install_session(void) { installDesktop(SRSessionDesktop); }
+
+void sr_session_pin_menu(uint32_t count, bool hidden) {
+    if (desktop.role == SRResidentDesktop) [desktop updatePinMenu:count hidden:hidden];
+}
+
+// Main thread only. Rust copies the borrowed bytes before the next call.
+const char *sr_session_global_keys(void) {
+    static NSString *snapshot;
+    snapshot = [desktop.shortcuts snapshot];
+    return snapshot.UTF8String ?: "";
+}
+
+void sr_session_apply_global_keys(const char *snapshot) {
+    if (snapshot) [desktop applyGlobalKeys:[NSString stringWithUTF8String:snapshot]];
 }
 
 void sr_uninstall(void) {
@@ -276,6 +344,12 @@ void sr_pin_clipboard(void) { [desktop.pins pinClipboard]; }
 
 void sr_toggle_pins(void) { [desktop.pins toggleVisibility]; }
 
+void sr_close_all_pins(void) { [desktop.pins closeAll]; }
+
+bool sr_pin_io_pending(void) { return desktop.pins.hasPendingOperations; }
+
+void sr_recover_session_menu(void) { [desktop offerRecoveryMenu]; }
+
 void sr_show_settings(void) {
     dispatch_async(dispatch_get_main_queue(), ^{ [desktop showSettings:nil]; });
 }
@@ -295,6 +369,10 @@ int sr_shortcut_status(int index) {
 
 // Main-thread only. Re-check the system reservations at the user's request.
 int sr_retry_capture(void) {
+    if (desktop.role == SRSessionDesktop) {
+        sr_command(SRMenuRetry);
+        return [desktop.shortcuts statusAtIndex:SRCaptureKey];
+    }
     return [desktop.shortcuts retryCapture];
 }
 

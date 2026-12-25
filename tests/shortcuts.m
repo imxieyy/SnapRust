@@ -282,6 +282,44 @@ static void testCaptureProbe(void) {
     assert(defaults.saved == before);
 }
 
+static void testSessionSnapshot(void) {
+    defaults.saved = nil;
+    systemKey = @"ctrl-1";
+    SRShortcuts *resident = start();
+    SRShortcuts *session = [[SRShortcuts alloc] initWithDefaults:nil];
+    assert([session applySnapshot:resident.snapshot]);
+    assert([session statusAtIndex:SRCaptureKey] == SRShortcutFallback);
+    assert([[session bindingAtIndex:SRCaptureKey] isEqual:@"ctrl-1"]);
+    assert([[session activeBindingAtIndex:SRCaptureKey] isEqual:@"ctrl-alt-2"]);
+    assert(!session.captureBackupBinding.length);
+
+    systemKey = nil;
+    occupiedKey = @"ctrl-1";
+    mayShare = YES;
+    assert([resident retryCapture] == SRShortcutShared);
+    assert([resident setBinding:@"" atIndex:SRClipboardKey error:NULL]);
+    assert([resident setBinding:@"ctrl-alt-shift-cmd-f19" atIndex:SRHistoryKey error:NULL]);
+    NSString *snapshot = resident.snapshot;
+    assert(snapshot.length && snapshot.length < 1024);
+    assert([session applySnapshot:snapshot]);
+    assert([session statusAtIndex:SRCaptureKey] == SRShortcutShared);
+    assert([session.captureBackupBinding isEqual:@"ctrl-alt-2"]);
+    assert(![session activeBindingAtIndex:SRClipboardKey].length);
+    assert([session statusAtIndex:SRClipboardKey] == SRShortcutUnavailable);
+    assert([[session activeBindingAtIndex:SRHistoryKey] isEqual:@"ctrl-alt-shift-cmd-f19"]);
+
+    // A partial, malformed or misdirected update cannot overwrite live keys.
+    assert(![resident applySnapshot:snapshot]);
+    assert(![session applySnapshot:@"[]"] && ![session applySnapshot:@"broken"]);
+    assert(![session applySnapshot:[snapshot stringByReplacingOccurrencesOfString:@"f19" withString:@"f20"]]);
+    assert([session.snapshot isEqual:snapshot]);
+    [session uninstall];
+    assert(trigger(registration(@"ctrl-1")) == noErr && receiver.action == SRCaptureKey);
+    assert(trigger(registration(@"ctrl-alt-2")) == noErr && receiver.action == SRCaptureKey);
+    stop(resident);
+    occupiedKey = nil;
+}
+
 int main(void) {
     @autoreleasepool {
         defaults = [MemoryDefaults new];
@@ -290,7 +328,8 @@ int main(void) {
         testInvalidPreferences();
         testBackupAndSharing();
         testCaptureProbe();
-        puts("PASS: global shortcuts, recording tokens, defaults, conflicts, shared and fallback keys");
+        testSessionSnapshot();
+        puts("PASS: global shortcuts, recording tokens, defaults, conflicts, shared keys and session snapshots");
     }
     return 0;
 }

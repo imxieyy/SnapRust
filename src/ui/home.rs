@@ -73,10 +73,6 @@ impl Home {
         }
     }
 
-    pub fn retry_capture(&self, window: &Window) {
-        launcher::register_tips(window, platform::retry_capture());
-    }
-
     #[cfg(feature = "visual-test")]
     pub fn sample(
         window: &mut Window,

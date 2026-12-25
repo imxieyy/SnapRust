@@ -126,6 +126,47 @@ static OSStatus SRHotkeyHandler(EventHandlerCallRef next, EventRef event, void *
     return index >= 0 && index < actionCount ? _active[index].status : SRShortcutUnavailable;
 }
 
+// The first element is the optional extra backup for shared Control+1.
+// Rows follow SRShortcutAction order. An empty preferred key means disabled.
+- (NSString *)snapshot {
+    NSMutableArray *keys = [NSMutableArray arrayWithObject:self.captureBackupBinding];
+    for (NSUInteger i = 0; i < actionCount; ++i) {
+        [keys addObject:@[_wanted[i], [self activeBindingAtIndex:i], @(_active[i].status)]];
+    }
+    NSData *data = [NSJSONSerialization dataWithJSONObject:keys options:0 error:nil];
+    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+}
+
+static BOOL validChordOrEmpty(id value) {
+    return [value isEqual:@""] || SRParseGlobalChord(value, NULL, NULL);
+}
+
+- (BOOL)applySnapshot:(NSString *)snapshot {
+    // Only a session created without a preferences store can accept a mirror.
+    // Validate the complete message before changing any displayed shortcut.
+    if (_handler || _defaults || !snapshot.length || snapshot.length > 1024) return NO;
+    NSData *data = [snapshot dataUsingEncoding:NSUTF8StringEncoding];
+    NSArray *keys = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![keys isKindOfClass:NSArray.class] || keys.count != actionCount + 1 ||
+        !validChordOrEmpty(keys.firstObject)) return NO;
+    for (NSUInteger i = 0; i < actionCount; ++i) {
+        NSArray *row = keys[i + 1];
+        if (![row isKindOfClass:NSArray.class] || row.count != 3 ||
+            !validChordOrEmpty(row[0]) || !validChordOrEmpty(row[1]) ||
+            ![row[2] isKindOfClass:NSNumber.class] ||
+            ![@[@(SRShortcutUnavailable), @(SRShortcutPreferred),
+                @(SRShortcutFallback), @(SRShortcutShared)] containsObject:row[2]]) return NO;
+    }
+    _backup.chord = keys.firstObject;
+    for (NSUInteger i = 0; i < actionCount; ++i) {
+        NSArray *row = keys[i + 1];
+        _wanted[i] = row[0];
+        _active[i].chord = row[1];
+        _active[i].status = [row[2] intValue];
+    }
+    return YES;
+}
+
 - (BOOL)deliverToken:(UInt32)token event:(EventRef)event {
     if (!token) return NO;
     if (token == _backup.token) {

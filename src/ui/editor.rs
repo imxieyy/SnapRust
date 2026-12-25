@@ -143,7 +143,6 @@ impl Editor {
         self.capture.screen_pixels
     }
 
-    #[cfg(windows)]
     pub(crate) fn can_close_window(&self) -> bool {
         !matches!(self.state, EditorState::Dialog | EditorState::Export)
     }

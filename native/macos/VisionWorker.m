@@ -1,4 +1,5 @@
 #import "Vision.h"
+#import "SnapRust.h"
 #import "VisionBuffer.h"
 #import <Vision/Vision.h>
 #include <fcntl.h>
@@ -107,10 +108,16 @@ static void prepareTextModel(void) {
     CVPixelBufferRelease(blank);
 }
 
-int SRRunOCRWorker(void) {
+int32_t sr_session_parent(void) {
     struct stat in, out;
-    if (!sameProgram(getppid()) || fstat(STDIN_FILENO, &in) || fstat(STDOUT_FILENO, &out)
-        || !S_ISFIFO(in.st_mode) || !S_ISFIFO(out.st_mode)) return 1;
+    pid_t parent = getppid();
+    if (!sameProgram(parent) || fstat(STDIN_FILENO, &in) || fstat(STDOUT_FILENO, &out)
+        || !S_ISFIFO(in.st_mode) || !S_ISFIFO(out.st_mode) || parent != getppid()) return 0;
+    return parent;
+}
+
+int SRRunOCRWorker(void) {
+    if (!sr_session_parent()) return 1;
     @autoreleasepool {
         if ([NSProcessInfo.processInfo.arguments containsObject:@"--prepare"]) prepareTextModel();
     }

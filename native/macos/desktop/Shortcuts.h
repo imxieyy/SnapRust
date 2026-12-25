@@ -48,6 +48,10 @@ typedef NS_ENUM(int, SRShortcutStatus) {
 - (SRShortcutStatus)statusAtIndex:(int)index;
 - (SRShortcutStatus)retryCapture;
 
+// Mirror display state only. The UI session never registers a Carbon key.
+- (NSString *)snapshot;
+- (BOOL)applySnapshot:(NSString *)snapshot;
+
 - (NSString *)defaultBindingAtIndex:(NSUInteger)index;
 - (NSString *)bindingAtIndex:(NSUInteger)index;
 - (NSString *)activeBindingAtIndex:(NSUInteger)index;
