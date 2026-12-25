@@ -153,6 +153,12 @@ impl Editor {
         assert!(self.ocr.get(crop).is_none());
     }
 
+    pub fn check_more_open(&self) {
+        assert!(self.more);
+        assert_eq!(self.tool, Tool::Rectangle);
+        assert_eq!(self.crop, Some([384, 180, 1152, 720]));
+    }
+
     pub fn check_interaction(&self) {
         assert_eq!(self.crop, Some([384, 180, 1152, 720]));
         assert_eq!(self.tool, Tool::Brush);

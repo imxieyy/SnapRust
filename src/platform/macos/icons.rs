@@ -1,5 +1,8 @@
 //! SF Symbols are rendered once per name and tint on the UI thread.
-use crate::ui::{Icon, annotation_icon, bgra_texture};
+use crate::ui::{
+    Icon, bgra_texture,
+    icons::{self, at},
+};
 use gpui::{AnyElement, RenderImage, img, prelude::*, px};
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
@@ -11,9 +14,9 @@ thread_local! {
 pub(crate) fn icon(symbol: Icon, color: u32, side: f32) -> AnyElement {
     let name = match symbol {
         Icon::Capture => "viewfinder",
-        Icon::Ocr => "text.viewfinder",
-        Icon::AnnotateText => return annotation_icon(color),
-        Icon::Pin => "pin.fill",
+        Icon::Ocr => return icons::ocr(color, side),
+        Icon::AnnotateText => return icons::annotation(color),
+        Icon::Pin => return pin(color, side),
         Icon::Save => "square.and.arrow.down",
         Icon::Copy => "doc.on.doc",
         Icon::FullScreen => "display",
@@ -30,9 +33,9 @@ pub(crate) fn icon(symbol: Icon, color: u32, side: f32) -> AnyElement {
         Icon::Move => "cursorarrow",
         Icon::Rectangle => "rectangle",
         Icon::Ellipse => "circle",
-        Icon::Arrow => "arrow.up.right",
+        Icon::Arrow => return arrow(color, side),
         Icon::Brush => "pencil.tip",
-        Icon::Mosaic => "checkerboard.rectangle",
+        Icon::Mosaic => return icons::mosaic(color, side),
         Icon::Cover => "rectangle.fill",
         Icon::Redact => "eye.slash",
         Icon::Undo => "arrow.uturn.backward",
@@ -49,4 +52,32 @@ pub(crate) fn icon(symbol: Icon, color: u32, side: f32) -> AnyElement {
             .clone()
     });
     img(image).size(px(side)).flex_none().into_any_element()
+}
+
+// The macOS pin symbol is vertical. Match the diagonal outline in the Windows toolbar.
+fn pin(color: u32, side: f32) -> AnyElement {
+    icons::outline(color, side, |path| {
+        path.move_to(at(1., -13.));
+        path.line_to(at(13., -1.));
+
+        path.move_to(at(3., -11.));
+        path.line_to(at(-5., -4.));
+        path.curve_to(at(-12., -2.), at(-9., -5.));
+        path.line_to(at(2., 12.));
+        path.curve_to(at(4., 5.), at(5., 9.));
+        path.line_to(at(11., -3.));
+
+        path.move_to(at(-5., 5.));
+        path.line_to(at(-13., 13.));
+    })
+}
+
+fn arrow(color: u32, side: f32) -> AnyElement {
+    icons::outline(color, side, |path| {
+        path.move_to(at(-13., 13.));
+        path.line_to(at(13., -13.));
+        path.move_to(at(-4., -13.));
+        path.line_to(at(13., -13.));
+        path.line_to(at(13., 4.));
+    })
 }

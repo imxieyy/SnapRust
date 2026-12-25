@@ -65,22 +65,24 @@ const MORE: Button = Button::new(Action::More, Icon::More, "更多工具");
 
 const FULL: ToolRow = ToolRow {
     buttons: &[
-        SELECT, RECT, ELLIPSE, ARROW, BRUSH, TEXT, MOSAIC, COVER, OCR, QR, REDACT, UNDO, REDO, PIN,
-        SAVE, CLOSE, COPY,
+        PIN, COPY, SAVE, RECT, ELLIPSE, BRUSH, TEXT, ARROW, OCR, MOSAIC, SELECT, COVER, QR, REDACT,
+        UNDO, REDO, CLOSE,
     ],
-    divider_before: &[OCR.action, UNDO.action, PIN.action],
+    divider_before: &[RECT.action, COVER.action, UNDO.action],
     first_id: 0,
 };
+
+// Keep the first eleven actions in the same positions when the row collapses.
 const PRIMARY: ToolRow = ToolRow {
     buttons: &[
-        SELECT, RECT, ARROW, TEXT, MOSAIC, MORE, OCR, PIN, SAVE, COPY,
+        PIN, COPY, SAVE, RECT, ELLIPSE, BRUSH, TEXT, ARROW, OCR, MOSAIC, SELECT, MORE,
     ],
-    divider_before: &[OCR.action],
+    divider_before: &[RECT.action],
     first_id: 0,
 };
 const EXTRA: ToolRow = ToolRow {
-    buttons: &[BRUSH, ELLIPSE, COVER, QR, REDACT, UNDO, REDO, CLOSE],
-    divider_before: &[QR.action, UNDO.action, CLOSE.action],
+    buttons: &[COVER, QR, REDACT, UNDO, REDO, CLOSE],
+    divider_before: &[UNDO.action, CLOSE.action],
     first_id: PRIMARY.buttons.len(),
 };
 
@@ -146,7 +148,7 @@ impl Placement {
         let row = ToolRow::main(screen.width);
         let fixed = row.fixed_width();
         let count = row.buttons.len() as f32;
-        let cell = ((screen.width - fixed - 2. * SCREEN_MARGIN) / count).clamp(24., 32.);
+        let cell = ((screen.width - fixed - 2. * SCREEN_MARGIN) / count).clamp(20., 32.);
         let width = cell * count + fixed;
         let left = viewport.floating_x(bounds.right() - width, width);
         // Prefer below the selection, then above, then the bottom of the screen.
@@ -262,10 +264,14 @@ impl Editor {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let Button { action, icon, .. } = button;
-        let selected = (self.reader.is_some() && action == OCR.action)
-            || (self.reader.is_none() && action == Action::Tool(self.tool))
-            || (action == Action::More
-                && (self.more || matches!(self.tool, Tool::Brush | Tool::Ellipse | Tool::Cover)));
+        // OCR temporarily takes over from the last drawing tool, including Cover.
+        let active = if self.reader.is_some() {
+            OCR.action
+        } else {
+            Action::Tool(self.tool)
+        };
+        let selected =
+            action == active || (action == Action::More && (self.more || active == COVER.action));
         let disabled = !crate::platform::SERVICES.supports(action)
             || (action == Action::Undo
                 && !self.annotations.can_undo()
@@ -381,23 +387,29 @@ mod tests {
     use gpui::{point, size};
 
     #[test]
-    fn common_actions_have_icons_and_accessible_names() {
-        for (action, icon) in [
-            (Action::Tool(Tool::Text), Icon::AnnotateText),
-            (Action::Recognize(RecognitionKind::Text), Icon::Ocr),
+    fn both_layouts_start_with_the_same_actions_and_icons() {
+        let expected = [
             (Action::Pin, Icon::Pin),
-            (Action::Save, Icon::Save),
             (Action::Copy, Icon::Copy),
-        ] {
-            let button = PRIMARY
-                .buttons
-                .iter()
-                .find(|button| button.action == action)
-                .unwrap();
-            assert!(!button.label.is_empty());
-            assert_eq!(button.icon, icon);
-            assert!(!EXTRA.buttons.iter().any(|item| item.action == action));
+            (Action::Save, Icon::Save),
+            (Action::Tool(Tool::Rectangle), Icon::Rectangle),
+            (Action::Tool(Tool::Ellipse), Icon::Ellipse),
+            (Action::Tool(Tool::Brush), Icon::Brush),
+            (Action::Tool(Tool::Text), Icon::AnnotateText),
+            (Action::Tool(Tool::Arrow), Icon::Arrow),
+            (Action::Recognize(RecognitionKind::Text), Icon::Ocr),
+            (Action::Tool(Tool::Mosaic), Icon::Mosaic),
+            (Action::Tool(Tool::Select), Icon::Move),
+        ];
+        for row in [&FULL, &PRIMARY] {
+            for (button, pair) in row.buttons[..expected.len()].iter().zip(expected) {
+                assert_eq!((button.action, button.icon), pair);
+                assert!(!button.label.is_empty());
+            }
         }
+        assert_eq!(&PRIMARY.buttons[expected.len()..], &[MORE]);
+        assert_eq!(&FULL.buttons[expected.len()..], EXTRA.buttons);
+        assert_eq!(EXTRA.buttons, &[COVER, QR, REDACT, UNDO, REDO, CLOSE]);
     }
 
     #[test]
@@ -408,7 +420,7 @@ mod tests {
         assert_eq!(below.cell, 32.);
         assert_eq!(below.left, 313.);
         assert_eq!(below.top, 535.);
-        for width in [400., 480., 540., 1120.] {
+        for width in [320., 375., 400., 480., 526., 527., 540., 1120.] {
             screen.size.width = width;
             let bar = Placement::for_selection(bounds, &screen, BAR_HEIGHT);
             let row = ToolRow::main(width);

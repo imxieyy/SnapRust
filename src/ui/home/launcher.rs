@@ -21,15 +21,15 @@ type Button = ToolButton<Command>;
 use Command::Capture;
 const CAPTURE: &[Button] = &[
     Button::new(Capture(StartMode::Select), Icon::Capture, "自由框选截图"),
+    Button::new(Capture(StartMode::Pin), Icon::Pin, "贴到桌面"),
+    Button::new(Capture(StartMode::Copy), Icon::Copy, "复制图片"),
+    Button::new(Capture(StartMode::Save), Icon::Save, "保存 PNG"),
     Button::new(Capture(StartMode::Ocr), Icon::Ocr, "OCR 文字识别"),
     Button::new(
         Capture(StartMode::AnnotateText),
         Icon::AnnotateText,
         "文字标注",
     ),
-    Button::new(Capture(StartMode::Pin), Icon::Pin, "贴到桌面"),
-    Button::new(Capture(StartMode::Save), Icon::Save, "保存 PNG"),
-    Button::new(Capture(StartMode::Copy), Icon::Copy, "复制图片"),
 ];
 const SCREEN: &[Button] = &[
     Button::new(Capture(StartMode::Full), Icon::FullScreen, "全屏截图"),
@@ -162,13 +162,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn annotation_and_ocr_are_separate_adjacent_actions() {
+    fn capture_and_output_actions_precede_ocr_and_annotation() {
         assert_eq!(
-            CAPTURE[1],
+            CAPTURE.iter().map(|button| button.icon).collect::<Vec<_>>(),
+            [
+                Icon::Capture,
+                Icon::Pin,
+                Icon::Copy,
+                Icon::Save,
+                Icon::Ocr,
+                Icon::AnnotateText
+            ]
+        );
+        assert_eq!(
+            CAPTURE[4],
             ToolButton::new(Capture(StartMode::Ocr), Icon::Ocr, "OCR 文字识别")
         );
         assert_eq!(
-            CAPTURE[2],
+            CAPTURE[5],
             ToolButton::new(
                 Capture(StartMode::AnnotateText),
                 Icon::AnnotateText,

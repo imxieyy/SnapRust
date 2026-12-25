@@ -3,18 +3,19 @@
 pub(crate) mod editor;
 #[cfg(target_os = "macos")]
 pub(crate) mod home;
+pub(crate) mod icons;
 #[cfg(all(feature = "visual-test", target_os = "macos"))]
 pub(crate) mod visual;
 
 use crate::platform;
-use gpui::{AnyElement, FontWeight, RenderImage, div, prelude::*, px, rgb};
+use gpui::{AnyElement, RenderImage};
 use image::{Frame, RgbaImage};
 use std::sync::Arc;
 
 pub const ACCENT: u32 = 0x2268D8;
 pub const WHITE: u32 = 0xFFFFFF;
 
-/// Tool names are shared. Each backend picks its own system artwork.
+/// Each backend maps tool names to shared artwork or native symbols.
 #[cfg_attr(
     windows,
     expect(dead_code, reason = "The launcher and history are macOS-only for now")
@@ -58,27 +59,6 @@ impl Icon {
     pub fn element(self, color: u32, side: f32) -> AnyElement {
         platform::icon(self, color, side)
     }
-}
-
-// A literal T keeps text annotation distinct from recognition, regardless
-// of the system font's localized formatting symbol.
-pub(crate) fn annotation_icon(color: u32) -> AnyElement {
-    div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_none()
-        .size(px(20.))
-        .text_size(px(19.))
-        .line_height(px(20.))
-        .font_weight(if cfg!(windows) {
-            FontWeight::LIGHT
-        } else {
-            FontWeight::SEMIBOLD
-        })
-        .text_color(rgb(color))
-        .child("T")
-        .into_any_element()
 }
 
 /// The launcher and selection toolbar send different actions but share the

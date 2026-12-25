@@ -80,7 +80,7 @@ GPUI 的 `remove_window` 会安排稍后关闭原生窗口。如果在 Pin 的�
 
 macOS 的[快捷键设置](../native/macos/desktop/ShortcutSettings.m) 只在录制时接收按键，通过[快捷键桥接](../src/platform/macos/shortcuts.rs) 查询和修改编辑器按键。未设置使用默认值，显式清空则禁用。全局按键与编辑器按键都按 ctrl、alt、shift、cmd 的顺序序列化。全局组合由 [Shortcuts.m](../native/macos/desktop/Shortcuts.m) 向 Carbon 注册，成功取得新组合后再释放旧组合。
 
-按钮通过 [Icon](../src/ui/mod.rs) 表达用途。macOS 使用 [SF Symbols](../src/platform/macos/icons.rs) 并按名称和颜色缓存图像，Windows 使用[系统字体图标](../src/platform/windows/icons.rs)。工具说明和动作留在共享界面中。
+按钮通过 [Icon](../src/ui/mod.rs) 表达用途。两个平台共用 [OCR、文字和马赛克图标](../src/ui/icons.rs)。[macOS](../src/platform/macos/icons.rs) 用 GPUI 绘制斜向图钉和箭头，其他系统图标采用 SF Symbols，按名称和颜色缓存。[Windows](../src/platform/windows/icons.rs) 使用 Segoe MDL2 Assets 绘制系统图标。两端共用[选区工具栏](../src/ui/editor/view/toolbar.rs)的排列和操作。
 
 ## 图像、坐标与撤销
 

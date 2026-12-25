@@ -102,18 +102,30 @@ async fn exercise_launcher(cx: &mut AsyncApp, events: &async_channel::Receiver<E
 }
 
 async fn exercise_editor(cx: &mut AsyncApp) {
-    for (name, selected) in [("hover", false), ("editing", true)] {
-        let shot = Capture::practice(0, [1120., 700.]);
+    for (name, selected, width, height) in [
+        ("hover", false, 1120., 700.),
+        ("editing", true, 1120., 700.),
+        ("compact", true, 400., 480.),
+    ] {
+        let shot = Capture::practice(0, [width, height]);
         let handle = cx
-            .open_window(options_for(1120., 700.), move |window, cx| {
-                cx.new(|cx| {
-                    let mut view = Editor::new(shot, 1, StartMode::Select, window, cx);
-                    view.sample(selected);
-                    view
-                })
-            })
+            .open_window(
+                options_for(width as f32, height as f32),
+                move |window, cx| {
+                    cx.new(|cx| {
+                        let mut view = Editor::new(shot, 1, StartMode::Select, window, cx);
+                        view.sample(selected);
+                        view
+                    })
+                },
+            )
             .await
             .unwrap();
+        if name == "compact" {
+            // The twelfth cell opens the remaining six actions below the selection.
+            click(handle.into(), cx, 373., 389.);
+            handle.update(cx, |v, _, _| v.check_more_open()).unwrap();
+        }
         render(handle, cx, name);
     }
     let mut opts = options_for(1120., 700.);
@@ -324,7 +336,7 @@ async fn exercise_inline_text(
             crate::platform::type_sample(window);
         })
         .unwrap();
-    click(editor.into(), cx, 367., 554.);
+    click(editor.into(), cx, RECTANGLE_X, TOOLBAR_Y);
     let Event::Editor {
         session: 101,
         reply: EditorReply::Dialog(reply @ DialogResult::Annotation(_)),
@@ -382,11 +394,11 @@ fn verify_home(
     // Consume requests here rather than starting a real capture or opening the pasteboard.
     for (x, expected) in [
         (43., Command::Capture(Select)),
-        (79., Command::Capture(Ocr)),
-        (115., Command::Capture(AnnotateText)),
-        (151., Command::Capture(Pin)),
-        (187., Command::Capture(Save)),
-        (223., Command::Capture(Copy)),
+        (79., Command::Capture(Pin)),
+        (115., Command::Capture(Copy)),
+        (151., Command::Capture(Save)),
+        (187., Command::Capture(Ocr)),
+        (223., Command::Capture(AnnotateText)),
         (264., Command::Capture(Full)),
         (300., Command::Capture(Color)),
         (336., Command::Capture(Qr)),
@@ -413,6 +425,11 @@ fn verify_home(
     );
 }
 
+// Button centers in the 1120 × 700 ticket fixture, after the three output actions.
+const TOOLBAR_Y: f32 = 554.;
+const RECTANGLE_X: f32 = 440.;
+const BRUSH_X: f32 = 504.;
+
 fn exercise_tools(handle: WindowHandle<Editor>, cx: &mut AsyncApp) {
     let mut input = |event| dispatch(handle.into(), cx, event);
     let key = |s| {
@@ -425,9 +442,9 @@ fn exercise_tools(handle: WindowHandle<Editor>, cx: &mut AsyncApp) {
     // A single click over the sample ticket snaps to its bounds.
     input(down(410., 305.));
     input(up(410., 305.));
-    // Second toolbar button = rectangle. Must not start a second selection.
-    input(down(367., 554.));
-    input(up(367., 554.));
+    // The rectangle tool must not start a second selection.
+    input(down(RECTANGLE_X, TOOLBAR_Y));
+    input(up(RECTANGLE_X, TOOLBAR_Y));
     input(down(259., 374.));
     input(PlatformInput::MouseMove(MouseMoveEvent {
         position: point(px(336.), px(401.)),
@@ -437,8 +454,8 @@ fn exercise_tools(handle: WindowHandle<Editor>, cx: &mut AsyncApp) {
     input(up(366., 417.));
     input(key("cmd-z"));
     input(key("cmd-shift-z"));
-    input(down(463., 554.));
-    input(up(463., 554.));
+    input(down(BRUSH_X, TOOLBAR_Y));
+    input(up(BRUSH_X, TOOLBAR_Y));
     handle
         .update(cx, |view, _, _| view.check_interaction())
         .unwrap();

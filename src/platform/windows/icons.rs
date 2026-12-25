@@ -1,74 +1,12 @@
-//! Windows toolbar icons use Segoe MDL2 Assets and custom GPUI artwork.
-use crate::ui::{Icon, annotation_icon};
-use gpui::{
-    AnyElement, Bounds, LineCap, LineJoin, PathBuilder, PathStyle, StrokeOptions, canvas, div,
-    fill, point, prelude::*, px, rgb, size,
-};
-
-// Draw the scan frame and A together so their proportions stay fixed at any DPI.
-fn ocr_icon(color: u32, side: f32) -> AnyElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            // A 32-unit grid centered on the icon, with one corner mirrored four ways.
-            let unit = px(side / 32.);
-            let center = bounds.center();
-            let at = |x, y| center + point(unit * x, unit * y);
-            let mut path = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
-                line_width: side / 16.,
-                line_cap: LineCap::Round,
-                line_join: LineJoin::Round,
-                ..Default::default()
-            }));
-            for (x, y) in [(-1., -1.), (1., -1.), (-1., 1.), (1., 1.)] {
-                path.move_to(at(14. * x, 7. * y));
-                path.line_to(at(14. * x, 11. * y));
-                path.curve_to(at(11. * x, 14. * y), at(14. * x, 14. * y));
-                path.line_to(at(7. * x, 14. * y));
-            }
-
-            path.move_to(at(-7.3, 8.));
-            path.line_to(at(-0.5, -8.));
-            path.line_to(at(0.5, -8.));
-            path.line_to(at(7.3, 8.));
-            path.move_to(at(-5., 3.));
-            path.line_to(at(5., 3.));
-            if let Ok(path) = path.build() {
-                window.paint_path(path, rgb(color));
-            }
-        },
-    )
-    .size(px(side))
-    .flex_none()
-    .into_any_element()
-}
-
-// A checkerboard keeps mosaic distinct from the solid cover beside it.
-fn mosaic_icon(color: u32, side: f32) -> AnyElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            // In the 16-point icon, leave half a point around three 5-point tiles.
-            let grid = bounds.inset(px(side / 32.));
-            let tile = grid.size.width / 3.;
-            let ink = rgb(color);
-            window.paint_quad(fill(grid, ink.opacity(0.24)));
-            for (col, row) in [(0., 0.), (2., 0.), (1., 1.), (0., 2.), (2., 2.)] {
-                let origin = grid.origin + point(tile * col, tile * row);
-                window.paint_quad(fill(Bounds::new(origin, size(tile, tile)), ink));
-            }
-        },
-    )
-    .size(px(side))
-    .flex_none()
-    .into_any_element()
-}
+//! Windows toolbar icons use Segoe MDL2 Assets and shared GPUI artwork.
+use crate::ui::{Icon, icons};
+use gpui::{AnyElement, div, prelude::*, px, rgb};
 
 pub(crate) fn icon(symbol: Icon, color: u32, side: f32) -> AnyElement {
     let glyph = match symbol {
         Icon::Capture => "\u{e7a8}", // Crop
-        Icon::Ocr => return ocr_icon(color, side),
-        Icon::AnnotateText => return annotation_icon(color),
+        Icon::Ocr => return icons::ocr(color, side),
+        Icon::AnnotateText => return icons::annotation(color),
         Icon::Pin => "\u{e840}",          // Pinned, diagonal outline
         Icon::Save => "\u{e74e}",         // Save
         Icon::Copy => "\u{e8c8}",         // Copy
@@ -88,7 +26,7 @@ pub(crate) fn icon(symbol: Icon, color: u32, side: f32) -> AnyElement {
         Icon::Ellipse => "\u{ea3a}",      // CircleRing
         Icon::Arrow => "\u{e143}",        // Full-size diagonal arrow
         Icon::Brush => "\u{e70f}",        // Edit
-        Icon::Mosaic => return mosaic_icon(color, side),
+        Icon::Mosaic => return icons::mosaic(color, side),
         Icon::Cover => "\u{e73b}",        // CheckboxFill
         Icon::Redact => "\u{e9a9}",       // PasswordKeyHide
         Icon::Undo => "\u{e7a7}",         // Undo
