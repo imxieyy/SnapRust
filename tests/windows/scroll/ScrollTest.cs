@@ -87,9 +87,9 @@ sealed class ScrollTest
         }
     }
 
-    // Ask the normal UI process to handle the resident's Select command.
+    // Send the resident's Select or direct long-screenshot command.
     // No desktop-wide hotkey registration or synthetic system input.
-    void Select()
+    void Select(bool directScroll)
     {
         doc.ScrollTo(0);
         Win.SetForegroundWindow(doc.Handle);
@@ -97,7 +97,7 @@ sealed class ScrollTest
         CheckRegion();
         if (Screen.FromPoint(Cursor.Position).Bounds != doc.Bounds) throw new Exception("Monitor changed");
         Win.AllowSetForegroundWindow(app.Id);
-        app.StandardInput.BaseStream.WriteByte((byte)'S');
+        app.StandardInput.BaseStream.WriteByte((byte)(directScroll ? 'l' : 'S'));
         app.StandardInput.BaseStream.Flush();
         var picker = WaitWindow("SnapRust.RegionPicker");
         Pump(120);
@@ -106,11 +106,19 @@ sealed class ScrollTest
             frame.Right != doc.Right || frame.Bottom != doc.Bottom)
             throw new Exception("Picker is not on the test display");
         Drag(picker, XY(crop.Left, crop.Top), XY(crop.Right, crop.Bottom));
+        if (directScroll)
+        {
+            // The launch action hides the editor as soon as it opens.
+            WaitWindow("SnapRust.ScrollBar");
+            editor = Win.Find(app.Id, null, "SnapRust · 截图编辑", IntPtr.Zero, false);
+            if (editor == IntPtr.Zero) throw new Exception("Direct capture lost its editor");
+            return;
+        }
         editor = WaitWindow(null, "SnapRust · 截图编辑");
         Pump(300);
     }
 
-    void Start(bool click)
+    void Start(bool click, bool directScroll = false)
     {
         if (click)
         {
@@ -121,7 +129,7 @@ sealed class ScrollTest
             int pos = XY(crop.Right - (int)Math.Round(127 * dpi), crop.Bottom + (int)Math.Round(29 * dpi));
             Drag(editor, pos, pos);
         }
-        else Key(editor, 'L');
+        else if (!directScroll) Key(editor, 'L');
         bar = WaitWindow("SnapRust.ScrollBar");
         Until(() => !Win.IsWindowVisible(editor), "editor hidden");
         Pump(260);
@@ -362,9 +370,9 @@ sealed class ScrollTest
     void CheckCase(string mode)
     {
         Console.Write(mode + " ");
-        Select();
+        Select(mode == "shortcut");
         if (mode == "guard") CheckAnnotationGuard();
-        Start(mode == "icon");
+        Start(mode == "icon", mode == "shortcut");
         int step = Math.Min(320, crop.Height / 3);
         int added = 0;
         if (mode == "restart")

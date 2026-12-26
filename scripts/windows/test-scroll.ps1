@@ -10,7 +10,7 @@ $exe = (Get-Item -LiteralPath $Executable).FullName
 $tests = (Resolve-Path "$PSScriptRoot\..\..\tests\windows\scroll").Path
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $driver = Join-Path ([IO.Path]::GetTempPath()) ("SnapRust-scroll-" + [guid]::NewGuid().ToString('N') + '.exe')
-$cases = 'icon,continuous,reverse,cancel,trim,pin'
+$cases = 'icon,shortcut,continuous,reverse,cancel,trim,pin'
 if ($Full) {
     $cases += ',still,last,restart,escape,focus,display,guard,undo,mark,markedPin,limit,overflow,idle'
 }

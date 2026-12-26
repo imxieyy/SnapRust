@@ -1,26 +1,29 @@
 //! Keep shortcut preferences local. The file contains stable command IDs
 //! and short key chords only, never images, text or recent paths.
-use super::tray;
+mod globals;
+use super::{Global, hotkeys, tray};
 use crate::{
     platform::{Preferences, keys},
     ui::editor::bindings,
 };
+pub(super) use globals::{GLOBAL_COUNT, chords, fill_recommended, global};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::BTreeMap,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, VK_F1};
 
 pub(super) const SERVICE: Preferences = Preferences {
     read,
     write,
-    global_shortcuts: || vec![capture()],
+    global_shortcuts: || chords().into(),
 };
 type Map = BTreeMap<String, String>;
+const CONFIG_LIMIT: u64 = 4096;
 thread_local! {
+    static UNAVAILABLE: Cell<u16> = const { Cell::new(0) };
     static VALUES: RefCell<Map> = RefCell::new(directory().as_deref().and_then(load).unwrap_or_default());
 }
 
@@ -36,24 +39,25 @@ fn load(dir: &Path) -> Option<Map> {
     let mut text = String::new();
     fs::File::open(dir.join("shortcuts.txt"))
         .ok()?
-        .take(4097)
+        .take(CONFIG_LIMIT + 1)
         .read_to_string(&mut text)
         .ok()?;
-    if text.len() > 4096 {
+    if text.len() as u64 > CONFIG_LIMIT {
         return None;
     }
-    Some(
-        text.lines()
-            .filter_map(|line| {
-                let (id, key) = line.split_once('=')?;
-                (id.len() <= 32
-                    && key.len() <= 32
-                    && id.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
-                    && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
-                .then(|| (id.to_owned(), key.to_owned()))
-            })
-            .collect(),
-    )
+    let mut values = text
+        .lines()
+        .filter_map(|line| {
+            let (id, key) = line.split_once('=')?;
+            (id.len() <= 32
+                && key.len() <= 32
+                && id.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+                && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+            .then(|| (id.to_owned(), key.to_owned()))
+        })
+        .collect();
+    globals::sanitize(&mut values);
+    Some(values)
 }
 
 fn read(id: &str) -> Option<String> {
@@ -62,38 +66,62 @@ fn read(id: &str) -> Option<String> {
 
 pub(super) const SNAPSHOT_LIMIT: usize = 1024;
 
-/// The tray and editor run the same executable. Send just the active chords
-/// in command order, retaining empty fields even at the end of the line.
+// Send global keys, including registration status, followed by editor keys.
+// An unavailable key stays configured so the user can retry it later.
 pub(crate) fn snapshot() -> String {
-    let global = capture();
-    let mut line = global.clone();
-    for i in 0..bindings::COUNT {
-        line.push(',');
-        line.push_str(&editor_chord(i, &global));
+    let globals = chords();
+    let mut entries = Vec::with_capacity(GLOBAL_COUNT + bindings::COUNT);
+    for (i, key) in globals.iter().enumerate() {
+        let failed = !key.is_empty() && !available(i);
+        entries.push(if failed {
+            format!("!{key}")
+        } else {
+            key.clone()
+        });
     }
+    entries.extend((0..bindings::COUNT).map(|i| editor_chord(i, &globals)));
+    let line = entries.join(",");
     debug_assert!(line.len() < SNAPSHOT_LIMIT);
     line
 }
 
-// A hand-edited file might assign the global shortcut to an editor tool.
-// Both the settings list and the UI process must show that key as unavailable.
-fn editor_chord(index: usize, global: &str) -> String {
+fn editor_chord(index: usize, globals: &hotkeys::Chords) -> String {
     let chord = bindings::binding(index);
-    if chord == global || chord == keys::CAPTURE {
+    if chord == keys::CAPTURE || globals.contains(&chord) {
         String::new()
     } else {
         chord
     }
 }
 
-fn parse_snapshot(line: &str) -> Option<Map> {
+fn parse_snapshot(line: &str) -> Option<(Map, u16)> {
     if line.len() >= SNAPSHOT_LIMIT {
         return None;
     }
     let mut fields = line.split(',');
-    let capture = fields.next()?;
-    global(capture)?;
-    let mut values = Map::from([("capture".to_owned(), capture.to_owned())]);
+    let mut values = Map::new();
+    let mut failed = 0u16;
+    for action in Global::ALL {
+        let field = fields.next()?;
+        let chord = if let Some(chord) = field.strip_prefix('!') {
+            if chord.is_empty() {
+                return None;
+            }
+            failed |= 1 << action as usize;
+            chord
+        } else {
+            field
+        };
+        if !chord.is_empty() {
+            global(chord)?;
+            if (chord == keys::CAPTURE && action != Global::Select)
+                || values.values().any(|other| other == chord)
+            {
+                return None;
+            }
+        }
+        values.insert(action.definition().id.into(), chord.to_owned());
+    }
     for id in bindings::ids() {
         let chord = fields.next()?;
         bindings::validate(chord).ok()?;
@@ -104,15 +132,25 @@ fn parse_snapshot(line: &str) -> Option<Map> {
         }
         values.insert(id.to_owned(), chord.to_owned());
     }
-    fields.next().is_none().then_some(values)
+    fields.next().is_none().then_some((values, failed))
 }
 
-/// Replace the editor's two UI-thread caches only after validating every
-/// field. Never persist or register a hotkey in the receiving process.
 pub(crate) fn reload(snapshot: &str) {
-    if let Some(values) = parse_snapshot(snapshot) {
+    if let Some((values, failed)) = parse_snapshot(snapshot) {
         VALUES.set(values);
+        UNAVAILABLE.set(failed);
         bindings::reload();
+    }
+}
+
+pub(crate) fn available(slot: usize) -> bool {
+    if slot >= GLOBAL_COUNT || current(slot).is_empty() {
+        return true;
+    }
+    if tray::owner().is_null() {
+        UNAVAILABLE.get() & (1 << slot) == 0
+    } else {
+        hotkeys::active(slot)
     }
 }
 
@@ -142,6 +180,11 @@ fn save(dir: &Path) -> std::io::Result<()> {
             v.iter()
                 .try_for_each(|(id, key)| writeln!(file, "{id}={key}"))
         })?;
+        // Preserve an older readable file if extra, unknown preferences
+        // would push the replacement past the loader's size limit.
+        if file.metadata()?.len() > CONFIG_LIMIT {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
         drop(file);
         fs::rename(&tmp, dir.join("shortcuts.txt"))
     })();
@@ -151,69 +194,34 @@ fn save(dir: &Path) -> std::io::Result<()> {
     result
 }
 
-pub(super) fn capture() -> String {
-    read("capture")
-        .filter(|s| global(s).is_some())
-        .unwrap_or_else(|| keys::CAPTURE.to_owned())
+pub(crate) fn title(slot: usize) -> &'static str {
+    match Global::ALL.get(slot) {
+        Some(action) => action.definition().title,
+        None => bindings::title(slot - GLOBAL_COUNT),
+    }
 }
 
-pub(super) fn global(mut s: &str) -> Option<(u32, u32)> {
-    if matches!(
-        s,
-        keys::CLOSE
-            | keys::SELECT_ALL
-            | keys::REDO_ALIAS
-            | "alt-f4"
-            | "ctrl-x"
-            | "ctrl-v"
-            | "ctrl-0"
-            | "ctrl-f"
-            | "ctrl-n"
-            | "ctrl-p"
-            | "ctrl-t"
-            | "ctrl-o"
-            | "ctrl-shift-v"
-    ) || (0..bindings::COUNT).any(|i| bindings::default_binding(i) == s)
-    {
-        return None;
-    }
-    let mut mods = 0;
-    for (prefix, bit) in [
-        ("ctrl-", MOD_CONTROL),
-        ("alt-", MOD_ALT),
-        ("shift-", MOD_SHIFT),
-    ] {
-        if let Some(rest) = s.strip_prefix(prefix) {
-            mods |= bit;
-            s = rest;
+pub(crate) fn current(slot: usize) -> String {
+    match Global::ALL.get(slot) {
+        Some(action) => {
+            let d = action.definition();
+            read(d.id).unwrap_or_else(|| d.default.to_owned())
         }
-    }
-    if mods & (MOD_CONTROL | MOD_ALT) == 0 {
-        return None;
-    }
-    let key = match s.as_bytes() {
-        [ch @ (b'a'..=b'z' | b'0'..=b'9')] => u32::from(ch.to_ascii_uppercase()),
-        [b'f', b'1'..=b'9'] | [b'f', b'1', b'0'..=b'1'] => {
-            u32::from(VK_F1) + s[1..].parse::<u32>().ok()? - 1
-        }
-        _ => return None,
-    };
-    Some((mods, key))
-}
-
-pub(super) fn current(row: usize) -> String {
-    if row == 0 {
-        capture()
-    } else {
-        editor_chord(row - 1, &capture())
+        None => editor_chord(slot - GLOBAL_COUNT, &chords()),
     }
 }
 
-pub(super) fn default_chord(row: usize) -> &'static str {
-    match row {
-        0 => keys::CAPTURE,
-        _ => bindings::default_binding(row - 1),
+pub(crate) fn default_chord(slot: usize) -> &'static str {
+    match Global::ALL.get(slot) {
+        Some(action) => action.definition().default,
+        None => bindings::default_binding(slot - GLOBAL_COUNT),
     }
+}
+
+pub(crate) fn recommended(slot: usize) -> &'static str {
+    Global::ALL
+        .get(slot)
+        .map_or("", |action| action.definition().suggestion)
 }
 
 // Input is editable text on Windows. Accept modifiers in the order the user
@@ -254,60 +262,44 @@ fn normalize(input: &str) -> Result<String, &'static str> {
     Ok(chord)
 }
 
-fn update_capture(chord: &str) -> Result<(), String> {
-    // Ctrl+1 always belongs to capture. An invalid legacy editor entry is
-    // already suppressed in the UI and must not prevent restoring defaults.
-    if chord != keys::CAPTURE
-        && let Some(index) = (0..bindings::COUNT).find(|&i| bindings::binding(i) == chord)
-    {
-        return Err(format!(
-            "该组合已用于编辑器「{}」，请换一个。",
-            bindings::title(index)
-        ));
+fn save_message(success: String) -> String {
+    if persist().is_err() {
+        "仅本次运行生效。请检查本地应用数据目录的写入权限。".into()
+    } else {
+        success
     }
-    let Some((mods, key)) = global(chord) else {
-        return Err("请用 Ctrl 或 Alt 搭配字母、数字或 F1 至 F11，并避开常用快捷键。".into());
-    };
-    if !tray::change_hotkey(mods, key, chord == capture()) {
-        return Err("快捷键已被占用，请更换或释放后再试。".into());
-    }
-    write("capture", (chord != keys::CAPTURE).then_some(chord));
-    tray::refresh_tip();
-    Ok(())
 }
 
-pub(super) fn apply(row: usize, input: &str, reset: bool) -> Result<&'static str, String> {
-    if reset {
-        update_capture(keys::CAPTURE)?;
-        bindings::reset();
+pub(crate) fn apply(slot: usize, input: &str, reset: bool) -> Result<String, String> {
+    let chord = if reset {
+        default_chord(slot).to_owned()
     } else {
-        let chord = normalize(input)?;
-        if row == 0 {
-            if chord.is_empty() {
-                return Err("全局截图键不能为空，可点击「恢复此项」使用 Ctrl+1。".into());
-            }
-            update_capture(&chord)?;
-        } else {
-            if chord == keys::CAPTURE {
-                return Err("Ctrl+1 是默认截图键，请换一个。".into());
-            }
-            bindings::set(row - 1, &chord)?;
+        normalize(input)?
+    };
+    if let Some(&action) = Global::ALL.get(slot) {
+        globals::assign(action, chord)?;
+    } else {
+        if chord == keys::CAPTURE || (!chord.is_empty() && chords().contains(&chord)) {
+            return Err("该组合已用于全局快捷键，请换一个。".into());
         }
+        bindings::set(slot - GLOBAL_COUNT, &chord)?;
     }
-    // A failed disk write still changes the live settings and the snapshot
-    // sent to the editor. Refresh the displayed bindings in both cases.
-    Ok(if persist().is_err() {
-        "仅本次运行生效。请检查本地应用数据目录的写入权限。"
-    } else if reset {
-        "已恢复全部默认值。"
+    Ok(save_message("快捷键已保存。".into()))
+}
+
+pub(crate) fn reset_group(global: bool) -> Result<String, String> {
+    if global {
+        globals::reset()?;
     } else {
-        "快捷键已保存。"
-    })
+        bindings::reset();
+    }
+    Ok(save_message("已恢复本组默认值。".into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, VK_F1};
 
     #[test]
     fn typed_modifiers_use_the_same_order_as_dispatch_and_storage() {
@@ -341,9 +333,9 @@ mod tests {
     #[test]
     fn invalid_keys_and_reordered_conflicts_preserve_existing_bindings() {
         let original = snapshot();
-        assert!(apply(0, "", false).is_err());
+        assert!(apply(0, "Ctrl+Alt+H", false).is_err());
         for bad in ["Ctrl+1", "Alt+F4", "Shift+Ctrl+Z", "Ctrl+W", "X"] {
-            assert!(apply(1, bad, false).is_err(), "{bad}");
+            assert!(apply(GLOBAL_COUNT, bad, false).is_err(), "{bad}");
         }
         assert_eq!(snapshot(), original);
     }
@@ -355,9 +347,9 @@ mod tests {
         write("rectangle", Some("ctrl-1"));
         bindings::reload();
         assert_eq!(current(0), "ctrl-alt-f11");
-        assert_eq!(current(1), "");
-        assert_eq!(current(2), "");
-        assert!(snapshot().starts_with("ctrl-alt-f11,,,"));
+        assert_eq!(current(GLOBAL_COUNT), "");
+        assert_eq!(current(GLOBAL_COUNT + 1), "");
+        assert_eq!(snapshot().split(',').nth(GLOBAL_COUNT), Some(""));
         VALUES.take();
         bindings::reset();
     }
@@ -371,12 +363,13 @@ mod tests {
         bindings::set(0, "r").unwrap();
         bindings::set(bindings::COUNT - 1, "").unwrap();
         let line = snapshot();
-        assert!(line.starts_with("ctrl-alt-f11,r,v,"));
+        assert!(line.starts_with("ctrl-alt-f11,ctrl-alt-1,ctrl-alt-h,"));
+        assert_eq!(line.split(',').nth(GLOBAL_COUNT), Some("r"));
         assert!(line.ends_with(','));
         assert!(!line.contains("ignore-me"));
         assert!(!line.contains(['\r', '\n']));
         assert!(line.len() < SNAPSHOT_LIMIT);
-        assert_eq!(line.split(',').count(), bindings::COUNT + 1);
+        assert_eq!(line.split(',').count(), bindings::COUNT + GLOBAL_COUNT);
 
         VALUES.take();
         bindings::reset();
@@ -385,7 +378,7 @@ mod tests {
         assert_eq!(read("select").as_deref(), Some("r"));
         assert_eq!(read("redo").as_deref(), Some(""));
 
-        let disabled = format!("ctrl-1{}", ",".repeat(bindings::COUNT));
+        let disabled = format!("ctrl-1{}", ",".repeat(bindings::COUNT + GLOBAL_COUNT - 1));
         reload(&disabled);
         assert_eq!(snapshot(), disabled);
         assert!((0..bindings::COUNT).all(|i| bindings::binding(i).is_empty()));
@@ -409,8 +402,8 @@ mod tests {
         reject(&"a".repeat(SNAPSHOT_LIMIT));
         reject(&",".repeat(SNAPSHOT_LIMIT + 1));
         let mut fields: Vec<_> = before.split(',').collect();
-        fields[1] = "f9";
-        for bad in ["", "alt-f4", "ctrl-c", "shift-q", "ctrl-1\n"] {
+        fields[GLOBAL_COUNT] = "f9";
+        for bad in ["!", "alt-f4", "ctrl-c", "shift-q", "ctrl-1\n"] {
             fields[0] = bad;
             reject(&fields.join(","));
         }
@@ -427,9 +420,39 @@ mod tests {
             "t\n",
             "键",
         ] {
-            fields[bindings::COUNT] = bad;
+            fields[GLOBAL_COUNT + bindings::COUNT - 1] = bad;
             reject(&fields.join(","));
         }
+    }
+
+    #[test]
+    fn session_distinguishes_missing_registration_and_explicit_clear() {
+        let mut fields: Vec<_> = snapshot().split(',').map(str::to_owned).collect();
+        fields[0] = "!ctrl-1".to_owned();
+        fields[1].clear();
+        fields[Global::Scroll as usize] = "ctrl-alt-l".to_owned();
+        let line = fields.join(",");
+        reload(&line);
+        assert!(!available(0));
+        assert!(available(1));
+        assert_eq!(snapshot(), line);
+        assert!(apply(GLOBAL_COUNT, "Ctrl+Alt+L", false).is_err());
+        fields[1] = "ctrl-alt-l".into();
+        assert!(parse_snapshot(&fields.join(",")).is_none());
+        VALUES.take();
+        UNAVAILABLE.set(0);
+        bindings::reset();
+    }
+
+    #[test]
+    fn oversize_replacement_preserves_the_readable_settings_file() {
+        let dir = tempfile::tempdir().unwrap();
+        write("capture", Some("ctrl-alt-2"));
+        save(dir.path()).unwrap();
+        write("unknown", Some(&"x".repeat(CONFIG_LIMIT as usize)));
+        assert!(save(dir.path()).is_err());
+        assert_eq!(load(dir.path()).unwrap()["capture"], "ctrl-alt-2");
+        VALUES.take();
     }
 
     #[test]
@@ -442,13 +465,13 @@ mod tests {
         save(&dir).unwrap();
         VALUES.take();
         VALUES.set(load(&dir).unwrap());
-        assert_eq!(capture(), "ctrl-alt-2");
+        assert_eq!(current(0), "ctrl-alt-2");
         assert_eq!(read("annotate_text"), Some(String::new()));
         write("capture", None);
         write("annotate_text", None);
         save(&dir).unwrap();
         assert!(load(&dir).unwrap().is_empty());
-        assert_eq!(capture(), keys::CAPTURE);
+        assert_eq!(current(0), keys::CAPTURE);
         fs::write(dir.join("shortcuts.txt"), [b'a'; 4097]).unwrap();
         assert!(load(&dir).is_none());
     }
@@ -475,6 +498,8 @@ mod tests {
         ] {
             assert!(global(bad).is_none());
         }
-        assert!(update_capture("ctrl-s").is_err());
+        assert!(apply(0, "ctrl-s", false).is_err());
+        assert!(global("f19").is_some());
+        assert!(global("f12").is_none());
     }
 }

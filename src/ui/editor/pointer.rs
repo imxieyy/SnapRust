@@ -12,7 +12,8 @@ const CLICK_TOLERANCE_PIXELS: u32 = 2;
 impl Editor {
     #[cfg(all(test, windows))]
     pub(crate) fn start_test_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.action(Action::Tool(Tool::Text), window, cx);
+        // The launch command should activate the tool and wait for a click.
+        assert!(self.tool == Tool::Text && self.pending_text.is_none());
         let [x, y, ..] = self.crop.unwrap();
         self.pointer = [x + 20, y + 24];
         self.begin_gesture(1, window, cx);

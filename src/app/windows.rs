@@ -10,14 +10,14 @@ use crate::{
     platform::{
         self,
         windows::{
-            self, FrameRequest, Monitor, Tray,
+            self, FrameRequest, Global, Monitor, Tray,
             session::{self, Signal},
         },
     },
     ui::editor::{Editor, StartMode},
 };
 use gpui::{App, AsyncApp, QuitMode, WindowHandle, WindowOptions};
-use snaprust_core::actions::CaptureRequest;
+use snaprust_core::actions::{Action, CaptureRequest};
 use std::path::PathBuf;
 
 pub(super) async fn enable_rendering(cx: &mut AsyncApp) -> bool {
@@ -102,9 +102,7 @@ pub(crate) fn run(cx: &mut App) {
             match event {
                 Event::SessionBindings(keys) => {
                     windows::reload(&keys);
-                    if let Some(editor) = current(cx) {
-                        let _ = editor.update(cx, |_, _, cx| cx.notify());
-                    }
+                    refresh_bindings(cx);
                     Signal::Ack.notify();
                 }
                 Event::Session(_, signal) => {
@@ -126,7 +124,12 @@ pub(crate) fn run(cx: &mut App) {
                             }
                         }
                         Signal::Closed => {}
-                        _ => continue,
+                        _ => {
+                            let Some(global) = signal.shortcut() else {
+                                continue;
+                            };
+                            host.command(WindowsCommand::Shortcut(global), cx).await;
+                        }
                     }
                     if !host.detached && signal != Signal::Closed {
                         Signal::Ack.notify();
@@ -171,6 +174,32 @@ pub(crate) fn run(cx: &mut App) {
 
 fn current(cx: &AsyncApp) -> Option<WindowHandle<Editor>> {
     cx.update(|cx| super::current(cx))
+}
+
+fn refresh_bindings(cx: &mut AsyncApp) {
+    if let Some(editor) = current(cx) {
+        let _ = editor.update(cx, |_, _, cx| cx.notify());
+    }
+}
+
+// Windows uses the live picker for all region actions. Never grab a full
+// desktop behind a Pin, Save, Copy or recognition shortcut before confirmation.
+fn capture_request(mode: StartMode) -> CaptureRequest<platform::ScreenId> {
+    match mode {
+        StartMode::Full | StartMode::Color => CaptureRequest::FullDisplay,
+        _ => CaptureRequest::ChooseRegion,
+    }
+}
+
+// The native picker has already confirmed a crop, including its screen offset.
+// Consume the launcher action once, so a cancelled save (or failed export)
+// leaves the same selection in the ordinary editor. Color waits for a click.
+fn editor_launch(mut mode: StartMode) -> (StartMode, Option<Action>) {
+    if mode == StartMode::Color {
+        (mode, None)
+    } else {
+        (StartMode::Full, mode.take_selection())
+    }
 }
 
 #[derive(Default)]
@@ -220,9 +249,9 @@ impl Host {
                     cx.update(|cx| cx.quit());
                 }
             }
-            TogglePins => windows::pin::toggle_all(),
+            Shortcut(Global::TogglePins) => windows::pin::toggle_all(),
             ClosePins => windows::pin::close_all(),
-            PinClipboard => {
+            Shortcut(Global::PinClipboard) => {
                 let result = cx
                     .background_executor()
                     .spawn(async { windows::read_image() })
@@ -232,7 +261,10 @@ impl Host {
                     Err(reason) => platform::message(reason),
                 }
             }
-            Settings if self.detached => windows::show_settings(),
+            Settings if self.detached => {
+                windows::show_settings();
+                refresh_bindings(cx);
+            }
             Settings => Signal::Settings.notify(),
             Quit => self.quit(cx),
             DisplaysChanged => {
@@ -242,13 +274,23 @@ impl Host {
                     close_lost(editor, cx);
                 }
             }
-            Select | Full | Ocr | Open if !self.prepare_request(cx) => {}
+            // History must not supersede an in-flight standalone OCR result.
+            Shortcut(Global::History) if !matches!(self.request, ScreenRequest::Idle) => {}
+            Select | Shortcut(_) | Open if !self.prepare_request(cx) => {}
             Open => {
                 self.open_file(None, cx).await;
             }
-            Select => self.begin_capture(CaptureRequest::ChooseRegion, StartMode::Full),
-            Full => self.begin_capture(CaptureRequest::FullDisplay, StartMode::Full),
-            Ocr => self.begin_capture(CaptureRequest::ChooseRegion, StartMode::Ocr),
+            Select | Shortcut(Global::Select) => self.begin_capture(StartMode::Select),
+            Shortcut(Global::Full) => self.begin_capture(StartMode::Full),
+            Shortcut(Global::Ocr) => self.begin_capture(StartMode::Ocr),
+            Shortcut(Global::AnnotateText) => self.begin_capture(StartMode::AnnotateText),
+            Shortcut(Global::Pin) => self.begin_capture(StartMode::Pin),
+            Shortcut(Global::Save) => self.begin_capture(StartMode::Save),
+            Shortcut(Global::Copy) => self.begin_capture(StartMode::Copy),
+            Shortcut(Global::Color) => self.begin_capture(StartMode::Color),
+            Shortcut(Global::Qr) => self.begin_capture(StartMode::Qr),
+            Shortcut(Global::Scroll) => self.begin_capture(StartMode::Scroll),
+            Shortcut(Global::History) => windows::show_history(),
         }
     }
 
@@ -292,10 +334,10 @@ impl Host {
         true
     }
 
-    fn begin_capture(&mut self, request: CaptureRequest<platform::ScreenId>, mode: StartMode) {
+    fn begin_capture(&mut self, mode: StartMode) {
         if let Some(capture) = platform::SERVICES.capture {
             self.request = ScreenRequest::Capture(mode);
-            capture(request);
+            capture(capture_request(mode));
         }
     }
 
@@ -372,6 +414,7 @@ impl Host {
             );
             return;
         }
+        let (mode, action) = editor_launch(mode);
         let Some(editor) = open_editor(cx, options(monitor), shot, self.session, mode).await else {
             return;
         };
@@ -381,6 +424,10 @@ impl Host {
         });
         if !monitor.current() || !windows::show_editor(editor, monitor, cx) {
             close_lost(editor, cx);
+        } else if let Some(action) = action {
+            // Native dialogs, pins and scroll controls need a visible owner
+            // already positioned on the monitor where the user made the crop.
+            let _ = editor.update(cx, |view, window, cx| view.action(action, window, cx));
         }
     }
 }
@@ -420,10 +467,57 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "Opens native editor windows and one pin with generated pixels"]
+    fn region_shortcuts_wait_for_confirmation_and_keep_the_exact_crop() {
+        use crate::paint::Tool;
+        let crop = [71, 43, 942, 588];
+        for (mode, expected) in [
+            (StartMode::Select, None),
+            (StartMode::Pin, Some(Action::Pin)),
+            (StartMode::Copy, Some(Action::Copy)),
+            (StartMode::Save, Some(Action::Save)),
+            (StartMode::AnnotateText, Some(Action::Tool(Tool::Text))),
+            (StartMode::Qr, Some(Action::Recognize(RecognitionKind::Qr))),
+            (StartMode::Scroll, Some(Action::Scroll)),
+        ] {
+            assert_eq!(capture_request(mode), CaptureRequest::ChooseRegion);
+            let (launch, action) = editor_launch(mode);
+            assert_eq!(action, expected);
+            let (mut editing, selection) = launch.initial(crop);
+            assert_eq!(selection, Some(crop));
+            assert_eq!(editing, StartMode::Select);
+            assert_eq!(editing.take_selection(), None);
+        }
+        assert_eq!(
+            capture_request(StartMode::Ocr),
+            CaptureRequest::ChooseRegion
+        );
+    }
+
+    #[test]
+    fn full_display_selects_every_pixel_but_color_waits_for_input() {
+        let bounds = [0, 0, 1920, 1080];
+        for mode in [StartMode::Full, StartMode::Color] {
+            assert_eq!(capture_request(mode), CaptureRequest::FullDisplay);
+            assert_eq!(editor_launch(mode), (mode, None));
+        }
+        assert_eq!(
+            StartMode::Full.initial(bounds),
+            (StartMode::Select, Some(bounds))
+        );
+        assert_eq!(StartMode::Color.initial(bounds), (StartMode::Color, None));
+    }
+
+    #[test]
+    #[ignore = "Opens native editor windows and pins with generated pixels"]
     fn reopen_overlay_after_releasing_gpu() {
         use std::{cell::Cell, rc::Rc, time::Duration};
 
+        const MODES: [StartMode; 4] = [
+            StartMode::Select,
+            StartMode::AnnotateText,
+            StartMode::Full,
+            StartMode::Pin,
+        ];
         let completed = Rc::new(Cell::new(0));
         let events = events::channel();
         let count = completed.clone();
@@ -440,7 +534,7 @@ mod tests {
                     monitor: Some(monitor),
                     ..Host::default()
                 };
-                for pass in 0..3 {
+                for mode in MODES {
                     let sample = image::RgbaImage::from_fn(320, 160, |x, y| {
                         image::Rgba([x as u8, y as u8, 140, 255])
                     });
@@ -453,21 +547,33 @@ mod tests {
                         windows: Vec::new(),
                         practice: false,
                     };
-                    host.request = ScreenRequest::Capture(StartMode::Full);
+                    host.request = ScreenRequest::Capture(mode);
                     let opened = std::time::Instant::now();
                     host.finish(Some(shot), cx).await;
                     println!(
-                        "320x160 synthetic capture to editor shown: {:.2} ms",
+                        "320x160 synthetic capture to {mode:?}: {:.2} ms",
                         opened.elapsed().as_secs_f64() * 1000.
                     );
                     cx.background_executor()
                         .timer(Duration::from_millis(220))
                         .await;
+                    if mode == StartMode::Pin {
+                        // The direct command must have finished without a
+                        // second click, using only the injected region.
+                        assert!(current(cx).is_none());
+                        assert!(windows::pin::confirm_live_paint());
+                        assert!(windows::pin::focused());
+                        windows::pin::close_all();
+                        assert!(!windows::pin::any());
+                        assert!(cx.update(|cx| cx.graphical_environment().is_none()));
+                        count.set(count.get() + 1);
+                        continue;
+                    }
                     let editor = current(cx).unwrap();
                     assert!(cx.update(|cx| cx.graphical_environment().is_some()));
                     assert!(windows::hide_editor(editor, cx));
                     assert!(windows::show_editor(editor, monitor, cx));
-                    if pass == 2 {
+                    if mode == StartMode::Full {
                         let now = std::time::Instant::now();
                         editor
                             .update(cx, |v, window, c| v.finish_with_pin(window, c))
@@ -483,7 +589,7 @@ mod tests {
                         );
                         windows::pin::close_all();
                         assert!(!windows::pin::any());
-                    } else if pass == 0 {
+                    } else if mode == StartMode::Select {
                         editor
                             .update(cx, |view, window, cx| {
                                 view.check_reader_redaction(cx);
@@ -558,7 +664,7 @@ mod tests {
             })
             .detach();
         });
-        assert_eq!(completed.get(), 3);
+        assert_eq!(completed.get(), MODES.len());
     }
 
     #[test]

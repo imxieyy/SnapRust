@@ -40,7 +40,12 @@ pub(crate) fn show_result(kind: DialogKind, text: &str) {
 }
 
 pub(crate) fn show_settings() {
-    show(330, 244);
+    show(390, 268);
+}
+
+// Registered chords arrive at the tray instead of the focused button.
+pub(super) fn record_hotkey(slot: usize) -> bool {
+    shortcuts::record_hotkey(slot)
 }
 
 // DLGTEMPLATE is packed to WORDs. Three empty strings select the standard
@@ -204,7 +209,7 @@ fn init(hwnd: HWND) -> bool {
             if !shortcuts::init(hwnd) {
                 return false;
             }
-            GetDlgItem(hwnd, FIELD)
+            GetDlgItem(hwnd, ROW)
         };
         SetFocus(field);
         !GetDlgItem(hwnd, IDOK).is_null() && !GetDlgItem(hwnd, IDCANCEL).is_null()

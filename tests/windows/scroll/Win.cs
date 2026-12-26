@@ -44,11 +44,11 @@ static class Win
         return b.ToString();
     }
 
-    public static IntPtr Find(int pid, string cls, string title, IntPtr parent)
+    public static IntPtr Find(int pid, string cls, string title, IntPtr parent, bool visibleOnly = true)
     {
         IntPtr found = IntPtr.Zero;
         Visitor match = delegate(IntPtr w, IntPtr unused) {
-            if (!Owns(w, pid) || !IsWindowVisible(w)) return true;
+            if (!Owns(w, pid) || (visibleOnly && !IsWindowVisible(w))) return true;
             var b = new StringBuilder(100);
             GetClassName(w, b, b.Capacity);
             if (cls != null && b.ToString() != cls) return true;

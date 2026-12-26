@@ -90,10 +90,7 @@ pub type SessionId = u64;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WindowsCommand {
     Select,
-    Full,
-    Ocr,
-    PinClipboard,
-    TogglePins,
+    Shortcut(crate::platform::windows::Global),
     ClosePins,
     PinsClosed,
     Settings,

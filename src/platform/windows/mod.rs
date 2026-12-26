@@ -1,6 +1,8 @@
 //! Native Windows services. Only the interactive tray host installs a hotkey.
 mod clipboard;
 mod dialogs;
+mod hotkeys;
+pub(crate) use hotkeys::Global;
 mod overlay;
 mod picker;
 pub(crate) mod pin;
@@ -27,7 +29,7 @@ pub(crate) use picker::cancel as cancel_picker;
 pub(crate) use screen::check_live_document;
 use screen::picked;
 pub(crate) use screen::{FrameRequest, Monitor};
-pub(crate) use tray::{Tray, remember};
+pub(crate) use tray::{Tray, remember, show_history};
 
 use super::{DialogKind, EditorServices};
 use crate::events::{self, DialogResult, EditorReply, SessionId};

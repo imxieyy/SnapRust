@@ -2,7 +2,7 @@
 //! UI process owns editors, dialogs, pins and optional history. The inherited
 //! anonymous pipes carry commands and shortcut bindings, never screenshot,
 //! clipboard or OCR data. There is no listener available to other programs.
-use super::{Tray, message, settings, show_settings};
+use super::{Global, Tray, message, settings, show_settings};
 use crate::events::{self, Event, WindowsCommand};
 use gpui::{App, QuitMode};
 use std::{
@@ -33,12 +33,32 @@ pub(crate) enum Signal {
     Idle = b'I',
     Settings = b'K',
     Retry = b'T',
+    PinClipboard = b'v',
+    TogglePins = b'h',
+    Ocr = b'o',
+    AnnotateText = b't',
+    Pin = b'p',
+    Save = b's',
+    Copy = b'c',
+    Full = b'f',
+    Color = b'i',
+    Qr = b'q',
+    Scroll = b'l',
+    History = b'r',
     // Local events only.
-    Disconnected,
+    Disconnected = 0xfe,
     Closed,
 }
 
+// The first 13 entries share the settings order. Keep the existing S byte
+// for free selection and all session control messages outside this range.
 impl Signal {
+    pub(crate) fn shortcut(self) -> Option<Global> {
+        Global::ALL
+            .into_iter()
+            .find(|&action| COMMANDS[action as usize] == self)
+    }
+
     pub(crate) fn notify(self) {
         let mut out = io::stdout().lock();
         let _ = out.write_all(&[self as u8]).and_then(|_| out.flush());
@@ -47,6 +67,18 @@ impl Signal {
 
 const COMMANDS: &[Signal] = &[
     Signal::Select,
+    Signal::PinClipboard,
+    Signal::TogglePins,
+    Signal::Ocr,
+    Signal::AnnotateText,
+    Signal::Pin,
+    Signal::Save,
+    Signal::Copy,
+    Signal::Full,
+    Signal::Color,
+    Signal::Qr,
+    Signal::Scroll,
+    Signal::History,
     Signal::Menu,
     Signal::MenuNoKey,
     Signal::Reload,
@@ -143,7 +175,7 @@ impl Session {
 
     fn send(&mut self, request: Signal) -> io::Result<()> {
         // Bound outstanding writes while a native dialog is running.
-        if matches!(request, Signal::Select | Signal::Menu | Signal::MenuNoKey) {
+        if request.shortcut().is_some() || matches!(request, Signal::Menu | Signal::MenuNoKey) {
             if self.pending.0 >= 32 {
                 return Ok(());
             }
@@ -181,6 +213,17 @@ pub(crate) fn resident(cx: &mut App) {
         while let Ok(event) = queue.recv().await {
             let request = match event {
                 Event::Windows(WindowsCommand::Select) => Signal::Select,
+                Event::Windows(WindowsCommand::Shortcut(action)) => COMMANDS[action as usize],
+                Event::Windows(WindowsCommand::Settings) => {
+                    show_settings();
+                    if session
+                        .as_mut()
+                        .is_some_and(|s| s.send(Signal::Reload).is_err())
+                    {
+                        session = None;
+                    }
+                    continue;
+                }
                 Event::Session(0, Signal::Menu) => {
                     if tray.registered() {
                         Signal::Menu
@@ -206,7 +249,12 @@ pub(crate) fn resident(cx: &mut App) {
                                 session = None;
                             }
                         }
-                        Signal::Retry => tray.retry(),
+                        Signal::Retry => {
+                            tray.retry();
+                            if child.send(Signal::Reload).is_err() {
+                                session = None;
+                            }
+                        }
                         Signal::Quit => break,
                         Signal::Disconnected => {
                             session = None;
@@ -263,6 +311,29 @@ mod tests {
         assert!(!pending.acknowledge(Signal::Ack));
         // Even the last ACK cannot retire an editor or an active pin.
         assert!(pending.acknowledge(Signal::Idle));
+    }
+
+    #[test]
+    fn shortcut_signals_are_unique_and_never_accepted_as_replies() {
+        for (i, action) in Global::ALL.into_iter().enumerate() {
+            let byte = COMMANDS[i] as u8;
+            assert_eq!(
+                COMMANDS
+                    .iter()
+                    .filter(|&&signal| signal as u8 == byte)
+                    .count(),
+                1
+            );
+            assert!(
+                matches!(read_event(&mut &[byte][..],0,COMMANDS),Some(Event::Session(0,s)) if s.shortcut()==Some(action))
+            );
+            assert!(read_event(&mut &[byte][..], 1, REPLIES).is_none());
+        }
+        assert!(
+            COMMANDS[Global::ALL.len()..]
+                .iter()
+                .all(|s| s.shortcut().is_none())
+        );
     }
 
     #[test]

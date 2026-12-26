@@ -66,7 +66,7 @@ GPUI 的 `remove_window` 会安排稍后关闭原生窗口。如果在 Pin 的�
 - [识别工作线程](../src/platform/windows/recognition.rs) 在底图或已合成图片上提取灰度选区。Windows OCR 定位文字时调用本机识别引擎，应用只取单词框。拖选后识别选中的条带，全选和托盘独立 OCR 可进入[结果对话框](../src/platform/windows/dialogs.rs)。二维码在本地解码，链接不会自动打开。
 - [贴图窗口](../src/platform/windows/pin.rs) 独立持有合成图。Win32 按原始 RGBA 通道掩码绘制。焦点交接在编辑器关闭后进行，缩放、透明度和位置只影响显示。异步保存和复制按请求编号返回。
 - [剪贴板](../src/platform/windows/clipboard.rs) 在工作线程编码 PNG 并准备 DIB。主线程以仍存活的源窗口为所有者，打开后核对版本再发布。只有「从剪贴板贴图」读取图片，解码前关闭剪贴板。历史默认关闭，开启时只在内存中保留已输出的图片。
-- [快捷键设置](../src/platform/windows/settings.rs) 与[原生列表](../src/platform/windows/dialogs/shortcuts.rs) 使用共享按键表。对话框按分组显示，用原始命令编号保存。修饰键输入顺序统一后再检测冲突。截图热键注册失败保留原键。仅持久化快捷键，截图和识别结果不写入配置。
+- [快捷键设置](../src/platform/windows/settings.rs) 分开保存 13 项全局操作和 17 项编辑绑定。[全局键定义](../src/platform/windows/settings/globals.rs) 使用稳定的配置名，优先保留旧绑定。[托盘热键](../src/platform/windows/hotkeys.rs) 在所属线程调用 RegisterHotKey，先注册新组合，成功后才释放旧键。设置窗口录制时接收已经注册的组合，不触发对应功能。主进程通过私有管道传递启动命令及快捷键快照，界面进程校验后再替换绑定，普通截图和直接操作共用实时框选与编辑器。
 
 ## 编辑器如何决定执行哪个动作
 

@@ -46,7 +46,7 @@ impl Editor {
         true
     }
 
-    pub(super) fn action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         if self.scrolling() {
             return;
         }

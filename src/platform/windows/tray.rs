@@ -1,6 +1,6 @@
 //! A hidden top-level window shares GPUI's message loop. Unlike a message-only
 //! window it also receives TaskbarCreated when Explorer restarts.
-use super::{session::Signal, settings};
+use super::{Global, hotkeys, session::Signal, settings};
 use crate::{
     capture::Picture,
     events::{self, Event, WindowsCommand},
@@ -17,7 +17,6 @@ use windows_sys::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Input::KeyboardAndMouse::{MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey},
             Shell::{
                 NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
                 NIM_SETVERSION, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
@@ -32,6 +31,9 @@ use windows_sys::{
 const CLASS: *const u16 = w!("SnapRust.Tray");
 const ICON_ID: u32 = 1;
 thread_local! {
+    // Even the detached editor process can own native popup menus. Only
+    // the attached resident installs hotkeys and a notification icon.
+    static MENU_WINDOW: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
     static OWNER: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
     static HISTORY: RefCell<History> = RefCell::new(History::default());
 }
@@ -43,8 +45,11 @@ const NOTIFY: u32 = WM_APP + 1;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 
-// HWND keeps the owner on its creating thread. GWLP_USERDATA holds only a
-// hotkey ID, so reentrant shell callbacks never borrow a Rust object.
+pub(super) fn owner() -> HWND {
+    OWNER.get()
+}
+
+// HWND keeps the owner on its creating thread.
 pub(crate) struct Tray {
     hwnd: HWND,
     instance: HINSTANCE,
@@ -59,7 +64,7 @@ impl Tray {
 
     pub(crate) fn attach(&self) -> Result<(), &'static str> {
         OWNER.set(self.hwnd);
-        register_hotkey(self.hwnd);
+        register_hotkeys();
         if !add_icon(self.hwnd) {
             return Err("无法添加托盘图标，请重启 Windows 资源管理器后重试。");
         }
@@ -71,7 +76,7 @@ impl Tray {
     }
 
     pub(crate) fn retry(&self) {
-        register_hotkey(self.hwnd);
+        register_hotkeys();
         refresh_tip();
     }
 
@@ -123,6 +128,7 @@ impl Tray {
                 UnregisterClassW(CLASS, instance);
                 return Err(ERROR);
             }
+            MENU_WINDOW.set(hwnd);
             Ok(Self { hwnd, instance })
         }
     }
@@ -135,11 +141,10 @@ impl Drop for Tray {
         unsafe {
             if OWNER.get() == self.hwnd {
                 OWNER.set(ptr::null_mut());
-                if registered(self.hwnd) {
-                    UnregisterHotKey(self.hwnd, hotkey_id(self.hwnd));
-                }
+                hotkeys::detach(self.hwnd);
                 Shell_NotifyIconW(NIM_DELETE, &notification(self.hwnd));
             }
+            MENU_WINDOW.set(ptr::null_mut());
             DestroyWindow(self.hwnd);
             UnregisterClassW(CLASS, self.instance);
         }
@@ -147,23 +152,12 @@ impl Drop for Tray {
 }
 
 fn registered(hwnd: HWND) -> bool {
-    hotkey_id(hwnd) != 0
+    OWNER.get() == hwnd && (0..settings::GLOBAL_COUNT).all(settings::available)
 }
 
-fn hotkey_id(hwnd: HWND) -> i32 {
-    // SAFETY: Only the tray window's own integer flag is accessed.
-    unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as i32 }
-}
-
-fn register_hotkey(hwnd: HWND) {
-    if let Some((mods, key)) = settings::global(&settings::capture()) {
-        register(hwnd, mods, key, true);
-    }
-}
-
-pub(super) fn change_hotkey(mods: u32, key: u32, same: bool) -> bool {
-    let hwnd = OWNER.get();
-    !hwnd.is_null() && register(hwnd, mods, key, same)
+fn register_hotkeys() {
+    // At startup and on retry an occupied chord must not block other actions.
+    let _ = hotkeys::update(&settings::chords(), &[]);
 }
 
 pub(super) fn refresh_tip() {
@@ -174,26 +168,6 @@ pub(super) fn refresh_tip() {
     }
 }
 
-fn register(hwnd: HWND, mods: u32, key: u32, same: bool) -> bool {
-    let old = hotkey_id(hwnd);
-    if same && old != 0 {
-        return true;
-    }
-    let next = if old == 1 { 2 } else { 1 };
-    // SAFETY: Only register against the calling thread's live window. Never
-    // unregister a conflicting binding or install a global keyboard hook.
-    unsafe {
-        if RegisterHotKey(hwnd, next, mods | MOD_NOREPEAT, key) == 0 {
-            return false;
-        }
-        if old != 0 {
-            UnregisterHotKey(hwnd, old);
-        }
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, next as isize);
-    }
-    true
-}
-
 fn notification(hwnd: HWND) -> NOTIFYICONDATAW {
     let mut data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -202,11 +176,15 @@ fn notification(hwnd: HWND) -> NOTIFYICONDATAW {
         uFlags: NIF_TIP | NIF_SHOWTIP,
         ..Default::default()
     };
-    let shortcut = keys::display(&settings::capture());
-    let tip = if registered(hwnd) {
-        format!("SnapRust · 区域截图 ({shortcut})\n右键查看更多操作")
-    } else {
+    let shortcut = keys::display(&settings::current(0));
+    let tip = if !shortcut.is_empty() && !hotkeys::active(0) {
         format!("SnapRust · 单击截图\n{shortcut} 不可用，请释放快捷键后右键重试")
+    } else if !registered(hwnd) {
+        "SnapRust · 单击截图\n部分快捷键不可用，右键可重试".to_owned()
+    } else if shortcut.is_empty() {
+        "SnapRust · 单击截图\n右键查看更多操作".to_owned()
+    } else {
+        format!("SnapRust · 区域截图 ({shortcut})\n右键查看更多操作")
     };
     for (unit, ch) in data.szTip.iter_mut().zip(tip.encode_utf16()) {
         *unit = ch;
@@ -299,13 +277,12 @@ fn label(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-fn append_history_menu(popup: HMENU) {
-    // SAFETY: The caller owns the parent menu on this UI thread. A successful
-    // append transfers the submenu to its parent, otherwise we destroy it.
+fn history_menu() -> HMENU {
+    // SAFETY: The caller takes ownership of this menu on the UI thread.
     unsafe {
         let recent = CreatePopupMenu();
         if recent.is_null() {
-            return;
+            return recent;
         }
         // Snapshot just the dimensions. No borrow or image reference is held
         // across Win32 calls, including the nested menu loop.
@@ -334,9 +311,24 @@ fn append_history_menu(popup: HMENU) {
             let title = label(&format!("贴图 {}　{width} × {height}", idx + 1));
             AppendMenuW(recent, MF_STRING, RECENT + idx, title.as_ptr());
         }
-        if AppendMenuW(popup, MF_POPUP, recent as usize, w!("截图历史")) == 0 {
-            DestroyMenu(recent);
-        }
+        recent
+    }
+}
+
+pub(crate) fn show_history() {
+    let hwnd = MENU_WINDOW.get();
+    if !hwnd.is_null() {
+        track_menu(hwnd, history_menu);
+    }
+}
+
+fn shortcut_label(title: &str, action: Global) -> Vec<u16> {
+    let slot = action as usize;
+    let key = settings::current(slot);
+    if key.is_empty() || !settings::available(slot) {
+        label(title)
+    } else {
+        label(&format!("{title}\t{}", keys::display(&key)))
     }
 }
 
@@ -349,37 +341,58 @@ fn popup_menu(active: bool) -> HMENU {
         if popup.is_null() {
             return popup;
         }
-        let shortcut = keys::display(&settings::capture());
-        let region = if active {
-            label(&format!("区域截图\t{shortcut}"))
-        } else {
-            label("区域截图")
-        };
+        let region = shortcut_label("区域截图", Global::Select);
         AppendMenuW(popup, MF_STRING, REGION, region.as_ptr());
         SetMenuDefaultItem(popup, REGION as u32, 0);
-        AppendMenuW(popup, MF_STRING, FULL, w!("截取当前显示器"));
-        AppendMenuW(popup, MF_STRING, OCR, w!("框选识别文字"));
+        AppendMenuW(
+            popup,
+            MF_STRING,
+            FULL,
+            shortcut_label("截取当前显示器", Global::Full).as_ptr(),
+        );
+        AppendMenuW(
+            popup,
+            MF_STRING,
+            OCR,
+            shortcut_label("框选识别文字", Global::Ocr).as_ptr(),
+        );
         AppendMenuW(popup, MF_STRING, OPEN, w!("打开 PNG…"));
         AppendMenuW(popup, MF_SEPARATOR, 0, ptr::null());
-        AppendMenuW(popup, MF_STRING, CLIP, w!("从剪贴板贴图"));
+        AppendMenuW(
+            popup,
+            MF_STRING,
+            CLIP,
+            shortcut_label("从剪贴板贴图", Global::PinClipboard).as_ptr(),
+        );
         let available = if super::pin::any() {
             MF_STRING
         } else {
             MF_GRAYED
         };
-        AppendMenuW(popup, available, TOGGLE, w!("隐藏或显示全部贴图"));
+        AppendMenuW(
+            popup,
+            available,
+            TOGGLE,
+            shortcut_label("隐藏或显示全部贴图", Global::TogglePins).as_ptr(),
+        );
         AppendMenuW(popup, available, CLOSE, w!("关闭全部贴图"));
-        append_history_menu(popup);
+        let recent = history_menu();
+        // On success the parent owns the submenu.
+        if !recent.is_null()
+            && AppendMenuW(
+                popup,
+                MF_POPUP,
+                recent as usize,
+                shortcut_label("截图历史", Global::History).as_ptr(),
+            ) == 0
+        {
+            DestroyMenu(recent);
+        }
         AppendMenuW(popup, MF_SEPARATOR, 0, ptr::null());
         AppendMenuW(popup, MF_STRING, SETTINGS, w!("快捷键设置…"));
         if !active {
             AppendMenuW(popup, MF_SEPARATOR, 0, ptr::null());
-            AppendMenuW(
-                popup,
-                MF_STRING,
-                RETRY,
-                label(&format!("{shortcut} 不可用，重试注册")).as_ptr(),
-            );
+            AppendMenuW(popup, MF_STRING, RETRY, w!("重试注册不可用的快捷键"));
         }
         AppendMenuW(popup, MF_SEPARATOR, 0, ptr::null());
         AppendMenuW(popup, MF_STRING, QUIT, w!("退出 SnapRust"));
@@ -388,6 +401,10 @@ fn popup_menu(active: bool) -> HMENU {
 }
 
 fn menu(hwnd: HWND, active: bool) {
+    track_menu(hwnd, || popup_menu(active));
+}
+
+fn track_menu(hwnd: HWND, build: impl FnOnce() -> HMENU) {
     let mut pos = POINT::default();
     // SAFETY: This UI-thread window owns the popup during the nested menu
     // loop. The menu is destroyed before dispatching any command.
@@ -395,7 +412,7 @@ fn menu(hwnd: HWND, active: bool) {
         if GetCursorPos(&mut pos) == 0 {
             return;
         }
-        let popup = popup_menu(active);
+        let popup = build();
         if popup.is_null() {
             return;
         }
@@ -415,13 +432,16 @@ fn menu(hwnd: HWND, active: bool) {
     };
     match chosen {
         REGION => send(WindowsCommand::Select),
-        FULL => send(WindowsCommand::Full),
+        FULL => send(WindowsCommand::Shortcut(Global::Full)),
         OPEN => send(WindowsCommand::Open),
-        OCR => send(WindowsCommand::Ocr),
-        CLIP => send(WindowsCommand::PinClipboard),
-        TOGGLE => send(WindowsCommand::TogglePins),
+        OCR => send(WindowsCommand::Shortcut(Global::Ocr)),
+        CLIP => send(WindowsCommand::Shortcut(Global::PinClipboard)),
+        TOGGLE => send(WindowsCommand::Shortcut(Global::TogglePins)),
         CLOSE => send(WindowsCommand::ClosePins),
-        SETTINGS => send(WindowsCommand::Settings),
+        SETTINGS => {
+            // SAFETY: Route this command to our own UI thread after menu teardown.
+            unsafe { PostMessageW(hwnd, WM_COMMAND, SETTINGS, 0) };
+        }
         HISTORY_TOGGLE => HISTORY.with_borrow_mut(History::toggle),
         HISTORY_CLEAR => HISTORY.with_borrow_mut(History::clear),
         RECENT.. => {
@@ -431,7 +451,7 @@ fn menu(hwnd: HWND, active: bool) {
         }
         QUIT => send(WindowsCommand::Quit),
         RETRY if OWNER.get() == hwnd => {
-            register_hotkey(hwnd);
+            register_hotkeys();
             refresh_tip();
         }
         RETRY => Signal::Retry.notify(),
@@ -453,7 +473,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     // after we return; no callback stores a borrowed pointer.
     std::panic::catch_unwind(|| {
         match msg {
-            WM_HOTKEY if w != 0 && w == hotkey_id(hwnd) as usize => send(WindowsCommand::Select),
+            WM_HOTKEY if OWNER.get() == hwnd => {
+                if let Some(action) = hotkeys::action(w, l)
+                    && !super::dialogs::record_hotkey(action as usize)
+                {
+                    send(WindowsCommand::Shortcut(action));
+                }
+            }
+            WM_COMMAND if w == SETTINGS && l == 0 => send(WindowsCommand::Settings),
             NOTIFY if OWNER.get() == hwnd => match icon_message(l) {
                 Some(NIN_SELECT | NIN_KEYSELECT) => send(WindowsCommand::Select),
                 Some(WM_CONTEXTMENU) => events::send(Event::Session(0, Signal::Menu)),
