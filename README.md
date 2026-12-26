@@ -17,7 +17,7 @@ SnapRust 是本地截图与 Pin 贴图工具。按 **Control + 1** 框选，按 
 
 [SnapRust 1.0.0 发布页](https://github.com/imxieyy/SnapRust/releases/tag/v1.0.0) 提供上述四个安装包及 SHA-256 校验值。Windows 三种下载使用同一份程序，任选一种即可。Windows 预览版尚未签名，首次运行时系统可能提示发布者未知。
 
-下文按当前源码介绍功能。macOS 本地构建已验证工具栏排序、标注二次编辑和分区重绘。上方 GitHub 的 macOS 下载仍对应 d58461e，尚未包含这些更新。详见 [macOS 验收记录与发布清单](docs/macos-release-checklist.md)。Windows 的长截图操作和实测范围见 [Windows 开发预览](docs/windows.md#手动滚动长截图)。
+当前 macOS 和 Windows 安装包均已支持工具栏排序、标注二次编辑和分区重绘。macOS 安装包对应提交 [cf9a066](https://github.com/imxieyy/SnapRust/tree/cf9a066b79de35169d66ade7f0d838e693da3edc)，详见 [macOS 验收记录与发布清单](docs/macos-release-checklist.md)。Windows 的长截图操作和实测范围见 [Windows 开发预览](docs/windows.md#手动滚动长截图)。
 
 ## macOS 版
 

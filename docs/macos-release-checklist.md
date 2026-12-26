@@ -1,6 +1,6 @@
 # macOS 1.0.0 同步验收与发布清单
 
-2026 年 12 月 27 日，基于 `master` 的 [6a58f0e](https://github.com/imxieyy/SnapRust/commit/6a58f0eddc066f53669a7ac3eeb1240b17dfd6af) 和本轮 Mac 工作区改动，已生成 Apple Silicon 本地 DMG。版本 1.0.0，构建 9。GitHub 上的 [v1.0.0](https://github.com/imxieyy/SnapRust/releases/tag/v1.0.0) Mac 下载仍对应 [d58461e](https://github.com/imxieyy/SnapRust/tree/d58461e0ae53942f0559ba5c476cce6cd82f659a)。本次测试没有覆盖系统目录中的应用，也没有修改系统权限、输入源或用户快捷键。
+2026 年 12 月 27 日，Apple Silicon 版 DMG 已发布到 [v1.0.0](https://github.com/imxieyy/SnapRust/releases/tag/v1.0.0)。版本 1.0.0，构建 9，对应提交 [cf9a066](https://github.com/imxieyy/SnapRust/tree/cf9a066b79de35169d66ade7f0d838e693da3edc)。可下载[该构建的完整源码](https://github.com/imxieyy/SnapRust/archive/cf9a066b79de35169d66ade7f0d838e693da3edc.zip)。本次测试没有覆盖系统目录中的应用，也没有修改系统权限、输入源或用户快捷键。
 
 ## 功能验收
 
@@ -53,4 +53,6 @@
 - [x] `python3 scripts/third-party-notices.py --check` 通过。应用内 `LICENSE` 和 `THIRD_PARTY_NOTICES.txt` 与仓库逐字节相同。
 - [x] 通过 `./scripts/package.sh` 构建应用，验证版本、架构和本地临时签名。安装包中的可执行程序与复测的 Release 构建代码段一致。应用通过三轮框选层启动检查，未注册全局热键。
 - [x] DMG 校验和只读挂载通过，应用文件、签名、图标、安装位置链接均已核对，测试卷已弹出。本地签名未经 Apple 公证，安装后系统可能再次要求授权。
-- [ ] 发布时提交实际构建源码，更新 macOS 安装包、对应源码、校验值和发布说明，保留 Windows 附件与历史标签。下载复核后再更新 README 的公开版本提示。
+- [x] [发布任务](https://github.com/imxieyy/SnapRust/actions/runs/51989920755)完成。已从公开链接重新下载 DMG，逐字节比对及磁盘映像校验通过，源码 ZIP 的 224 个文件与构建源码一致。6 个 Windows 附件及原有标签保持不变。
+
+本次 [macOS 安装包](https://github.com/imxieyy/SnapRust/releases/download/v1.0.0/SnapRust-1.0.0-arm64.dmg)的 SHA-256 为 `a85efda546b8f3b3156855f9b97570c05c57b7064baaeb36fbec48f40dce4f56`。
