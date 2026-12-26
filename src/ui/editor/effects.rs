@@ -72,13 +72,29 @@ impl Editor {
         if matches!(reply, EditorReply::Recaptured(_)) && self.state != EditorState::Recapturing {
             return;
         }
+        if matches!(reply, EditorReply::SaveAnnotation(_)) && self.pending_text.is_none() {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(reply, EditorReply::Presented)
+            && !matches!(self.state, EditorState::Presenting(_))
+        {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        let previous = self.state;
         self.state = EditorState::Ready;
         match reply {
-            #[cfg(windows)]
+            #[cfg(target_os = "macos")]
+            EditorReply::Presented => {
+                if let EditorState::Presenting(action) = previous {
+                    self.action(action, window, cx);
+                }
+                return;
+            }
             EditorReply::SaveAnnotation(text) => {
                 self.focus.focus(window, cx);
-                self.finish_text(text, window, cx);
-                self.action(super::Action::Save, window, cx);
+                self.finish_text(text, Some(super::Action::Save), window, cx);
             }
             EditorReply::Recaptured(shot) => self.finish_recapture(shot, window),
             #[cfg(target_os = "macos")]
@@ -138,7 +154,7 @@ impl Editor {
 
     fn finish_dialog(&mut self, result: DialogResult, window: &mut Window, cx: &mut Context<Self>) {
         match result {
-            DialogResult::Annotation(text) => self.finish_text(text, window, cx),
+            DialogResult::Annotation(text) => self.finish_text(text, None, window, cx),
             DialogResult::SaveTo(path) => self.export(Destination::File(path)),
             DialogResult::CopyText(text) => {
                 self.notice = if platform::copy_text(&text) {

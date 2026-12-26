@@ -136,18 +136,23 @@ void *sr_surface_create(const void *image, uint32_t width, uint32_t height,
 void sr_surface_release(void *surface);
 // Display-local points, top-left origin. A NULL surface clears the old backdrop.
 bool sr_backdrop(void *view, void *surface, const double frame[4]);
-void sr_overlay(void *view, uint32_t displayID, uint64_t token);
+void sr_overlay(void *view, uint32_t displayID, uint64_t token, bool notify);
 void sr_message(const char *message);
 void sr_dialog(void *view, uint64_t token, int kind, const char *value);
 void sr_show_ocr(uint64_t token, uint32_t display, const char *text);
 void sr_prepare_inline_text(void *view);
 // Origin and space to the bottom right of the crop in top-left view points.
 // Initial text is copied on the main thread before deferred field creation.
-// A matching sr_dialog_done returns the annotation or NULL on cancellation.
+// Completion returns exactly once via sr_dialog_done (NULL on cancellation)
+// or sr_save_annotation when the field receives the explicit Save command.
 void sr_begin_inline_text(void *view, uint64_t token, double x, double y,
                           double width, double height, double fontSize, uint32_t rgb,
                           const char *initial);
 void sr_commit_inline_text(void *view, uint64_t token);
+// InlineText.m calls these on the main thread, lending UTF-8 strings only
+// for the call. Rust resolves the live binding and queues an owned save reply.
+bool sr_inline_save_chord(const char *chord);
+void sr_save_annotation(uint64_t token, const char *text);
 
 // Clipboard version protects a newer copy from an older, slow PNG encoder.
 int64_t sr_clipboard_version(void);
@@ -184,6 +189,7 @@ void sr_draw_text(uint8_t *pixels, uint32_t width, uint32_t height, float x, flo
 // NULL dialog text means cancel. Negative recognition modes indicate failure.
 void sr_command(int command);
 void sr_lost_screen(uint64_t token);
+void sr_overlay_presented(uint64_t token);
 // Capture.m lends a CGImage and window bounds synchronously on a worker.
 // The fallback writes into a packed BGRA buffer owned by Rust.
 // region, when present, is [pixel x, pixel y, display pixel width, display

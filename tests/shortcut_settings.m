@@ -42,6 +42,7 @@ int32_t sr_toolbar_load(bool launcher) {
 
 SRToolbarItem sr_toolbar_item(int32_t row) {
     int32_t index = toolbarRows[row].intValue;
+    if (index == 0) return (SRToolbarItem){"移动选区 / 选中标注", index};
     return (SRToolbarItem){index < 0 ? "固定操作" : "测试工具", index};
 }
 
@@ -283,8 +284,11 @@ static NSSegmentedControl *moveControl(NSInteger row) {
 static void moveItem(NSInteger row, SRToolbarMove move) {
     NSSegmentedControl *control = moveControl(row);
     assert([control isEnabledForSegment:move]);
-    control.selectedSegment = move;
-    [panel moveToolbarItem:control];
+    // Momentary controls only expose selectedSegment during tracking. Press
+    // the real segment in our hidden window instead of assigning a selection.
+    NSArray *segments = control.cell.accessibilityChildren;
+    assert(segments.count == 4);
+    [segments[move] accessibilityPerformPress];
 }
 
 static void testToolbarSettings(void) {
@@ -335,6 +339,50 @@ static void testToolbarSettings(void) {
     assert(changes == before + 9);
 }
 
+// Match the full selection toolbar and exercise the ends of the list when
+// the user's scrollbar preference also takes up horizontal space.
+static void testToolbarLayout(void) {
+    selectionOrder = [@[@12, @14, @13, @1, @2, @4, @5, @3, @8, @6, @0, @7, @9, @10, @15, @16, @(-1)] mutableCopy];
+    editor[0] = @"ctrl-alt-shift-cmd-f19";
+    NSSegmentedControl *kind = [panel valueForKey:@"toolbarKind"];
+    kind.selectedSegment = 0;
+    NSScrollView *scroll = [panel valueForKey:@"scroll"];
+    scroll.scrollerStyle = NSScrollerStyleLegacy;
+    scroll.autohidesScrollers = NO;
+    CGFloat width = NSWidth(scroll.frame);
+    [scroll setFrameSize:NSMakeSize(width, 552)];
+    selectGroup(0);
+    [window.contentView layoutSubtreeIfNeeded];
+    assert(NSContainsRect(scroll.documentVisibleRect, moveControl(16).frame));
+    assert(![moveControl(16) isEnabledForSegment:SRToolbarLast]);
+    NSButton *keycap = button(0);
+    assert([keycap.title isEqual:@"⌃⌥⇧⌘F19"]);
+    NSFont *font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+    assert([keycap.title sizeWithAttributes:@{NSFontAttributeName:font}].width < NSWidth(keycap.frame));
+    assert(NSMaxX(keycap.frame) < NSMinX(moveControl(10).frame));
+    assert(NSMaxX(moveControl(10).frame) <= scroll.contentSize.width);
+    BOOL foundTitle = NO;
+    for (NSView *view in scroll.documentView.subviews) {
+        if (![view isKindOfClass:NSTextField.class]) continue;
+        NSTextField *title = (NSTextField *)view;
+        if (![title.stringValue hasSuffix:@"移动选区 / 选中标注"]) continue;
+        assert(NSMaxX(title.frame) < NSMinX(keycap.frame));
+        assert(title.intrinsicContentSize.width <= NSWidth(title.frame));
+        foundTitle = YES;
+    }
+    assert(foundTitle);
+
+    [scroll setFrameSize:NSMakeSize(width, 290)];
+    selectGroup(0);
+    assert(!NSIntersectsRect(scroll.documentVisibleRect, moveControl(16).frame));
+    moveItem(0, SRToolbarLast);
+    assert([selectionOrder.lastObject isEqual:@12]);
+    assert(NSContainsRect(scroll.documentVisibleRect, moveControl(16).frame));
+    moveItem(16, SRToolbarFirst);
+    assert([selectionOrder.firstObject isEqual:@12]);
+    assert(NSContainsRect(scroll.documentVisibleRect, moveControl(0).frame));
+}
+
 int main(void) {
     @autoreleasepool {
         [[NSApplication sharedApplication] setActivationPolicy:NSApplicationActivationPolicyProhibited];
@@ -355,6 +403,7 @@ int main(void) {
         testResetConflicts();
         testSuggestionsAndIndividualReset();
         testToolbarSettings();
+        testToolbarLayout();
         assert(!window.visible);
         puts("PASS: hidden settings, recording, toolbar ordering, grouping, suggestions, conflicts, resets and reference tab");
     }

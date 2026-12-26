@@ -101,12 +101,6 @@ pub fn measure_start() -> bool {
     unsafe { ffi::sr_measure_start() }
 }
 
-// The overlay is ordered asynchronously. The launcher and diagnostics
-// both need to know when it has reached its final window level.
-pub(crate) fn overlay_visible(window: &Window) -> bool {
-    measure_visible(window, false)
-}
-
 pub fn measure_visible(window: &Window, sheet: bool) -> bool {
     unsafe { ffi::sr_measure_visible(appkit(window), sheet) }
 }
@@ -308,8 +302,10 @@ pub(crate) fn mount_capture(capture: &mut crate::capture::Capture, window: &Wind
     }
 }
 
-pub fn overlay(window: &Window, display: u32, token: SessionId) {
-    unsafe { ffi::sr_overlay(appkit(window), display, token) }
+pub fn overlay(window: &Window, display: u32, token: SessionId, notify: bool) {
+    // SAFETY: AppKit retains the view for one turn of its main queue.
+    // Presentation replies carry the session token, never a Rust reference.
+    unsafe { ffi::sr_overlay(appkit(window), display, token, notify) }
 }
 
 pub fn dialog(

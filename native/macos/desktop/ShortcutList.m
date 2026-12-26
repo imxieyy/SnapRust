@@ -54,7 +54,15 @@ static NSTextField *label(NSString *text, NSRect frame, CGFloat size, NSColor *c
 
 @implementation SRShortcutList {
     BOOL _firstInSection;
+    CGFloat _viewportHeight;
 }
+
+- (instancetype)initWithViewport:(NSSize)viewport {
+    self = [super initWithFrame:NSMakeRect(0, 0, viewport.width, 0)];
+    if (self) _viewportHeight = viewport.height;
+    return self;
+}
+
 - (BOOL)isFlipped { return YES; }
 
 - (CGFloat)appendHeight:(CGFloat)height {
@@ -84,12 +92,13 @@ static NSTextField *label(NSString *text, NSRect frame, CGFloat size, NSColor *c
     _firstInSection = YES;
 }
 
-- (CGFloat)addTitle:(NSString *)title icon:(NSImage *)icon {
-    CGFloat y = [self appendHeight:rowHeight];
+- (CGFloat)addTitle:(NSString *)title icon:(NSImage *)icon height:(CGFloat)height right:(CGFloat)right {
+    CGFloat y = [self appendHeight:height];
+    CGFloat center = y + floor(height / 2);
     CGFloat x = inset;
     if (icon) {
         NSImageView *symbol = [NSImageView imageViewWithImage:icon];
-        symbol.frame = NSMakeRect(x, y + 9, 18, 18);
+        symbol.frame = NSMakeRect(x, center - 9, 18, 18);
         symbol.contentTintColor = NSColor.secondaryLabelColor;
         symbol.imageScaling = NSImageScaleProportionallyUpOrDown;
         [symbol setAccessibilityElement:NO];
@@ -103,7 +112,11 @@ static NSTextField *label(NSString *text, NSRect frame, CGFloat size, NSColor *c
         [self addSubview:line];
     }
     _firstInSection = NO;
-    [self addSubview:label(title, NSMakeRect(x, y + 9, icon ? 159 : 304, 19), 13, NSColor.labelColor)];
+    // Give space to the next column even if the icon is unavailable.
+    NSTextField *name = label(title, NSMakeRect(x, center - 9, right - x - 8, 19), 13, NSColor.labelColor);
+    name.autoresizingMask = NSViewWidthSizable;
+    name.toolTip = title;
+    [self addSubview:name];
     return y;
 }
 
@@ -111,9 +124,9 @@ static NSTextField *label(NSString *text, NSRect frame, CGFloat size, NSColor *c
            binding:(NSString *)binding detail:(NSString *)detail
         suggestion:(NSString *)suggestion restore:(BOOL)restore
             target:(id<SRShortcutEditing>)target {
-    CGFloat y = [self addTitle:title icon:icon];
     CGFloat width = NSWidth(self.bounds);
     CGFloat keyX = width - 184;
+    CGFloat y = [self addTitle:title icon:icon height:rowHeight right:detail.length ? keyX - 142 : keyX];
     if (suggestion.length) {
         NSString *help = [NSString stringWithFormat:@"启用推荐键 · %@ %@", title, SRChordLabel(suggestion)];
         [self addIcon:@"plus" help:help action:@selector(useSuggestion:) target:target index:index x:width - 39 y:y];
@@ -160,14 +173,20 @@ static NSTextField *label(NSString *text, NSRect frame, CGFloat size, NSColor *c
                   icon:(NSImage *)icon shortcut:(NSInteger)shortcut binding:(NSString *)binding
                 target:(id<SRShortcutEditing>)target {
     NSString *numbered = [NSString stringWithFormat:@"%02ld  %@", (long)row + 1, title];
-    CGFloat y = [self addTitle:numbered icon:icon];
+    // Fit both complete toolbars on a standard display. Keep the controls
+    // usable on shorter screens and let NSScrollView handle any overflow.
+    CGFloat available = floor((_viewportHeight - sectionHeight) / MAX(1, count));
+    CGFloat height = MAX(30, MIN(rowHeight, available));
     CGFloat width = NSWidth(self.bounds);
-    NSRect keyFrame = NSMakeRect(width - 305, y + 5, 98, 26);
+    CGFloat keyX = width - 305;
+    CGFloat y = [self addTitle:numbered icon:icon height:height right:keyX];
+    CGFloat center = y + floor(height / 2);
+    NSRect keyFrame = NSMakeRect(keyX, center - 12, 98, 24);
     if (shortcut >= 0) {
         // Use the command ID for recording, never its current toolbar position.
         [self addKeycap:shortcut title:title binding:binding suggestion:@"" frame:keyFrame target:target];
     } else {
-        NSTextField *fixed = label(binding, NSOffsetRect(keyFrame, 0, 4), 13, NSColor.secondaryLabelColor);
+        NSTextField *fixed = label(binding, NSMakeRect(keyX, center - 9, NSWidth(keyFrame), 19), 13, NSColor.secondaryLabelColor);
         fixed.alignment = NSTextAlignmentCenter;
         fixed.autoresizingMask = NSViewMinXMargin;
         fixed.toolTip = @"此操作没有可修改的快捷键";
@@ -177,7 +196,7 @@ static NSTextField *label(NSString *text, NSRect frame, CGFloat size, NSColor *c
     NSSegmentedControl *move = [NSSegmentedControl segmentedControlWithLabels:@[@"首位", @"上移", @"下移", @"末位"]
         trackingMode:NSSegmentSwitchTrackingMomentary target:target action:@selector(moveToolbarItem:)];
     move.tag = row;
-    move.frame = NSMakeRect(width - 198, y + 4, 186, 28);
+    move.frame = NSMakeRect(width - 198, center - 14, 180, 28);
     move.autoresizingMask = NSViewMinXMargin;
     [move setAccessibilityLabel:[@"调整位置 · " stringByAppendingString:title]];
     [move setEnabled:row > 0 forSegment:SRToolbarFirst];
@@ -203,8 +222,9 @@ static NSTextField *label(NSString *text, NSRect frame, CGFloat size, NSColor *c
 }
 
 - (void)addReference:(NSString *)title keys:(NSString *)keys {
-    CGFloat y = [self addTitle:title icon:nil];
-    NSTextField *key = label(keys, NSMakeRect(NSWidth(self.bounds) - 202, y + 9, 186, 19),
+    CGFloat keyX = NSWidth(self.bounds) - 202;
+    CGFloat y = [self addTitle:title icon:nil height:rowHeight right:keyX];
+    NSTextField *key = label(keys, NSMakeRect(keyX, y + 9, 186, 19),
                              13, NSColor.secondaryLabelColor);
     key.alignment = NSTextAlignmentRight;
     key.autoresizingMask = NSViewMinXMargin;

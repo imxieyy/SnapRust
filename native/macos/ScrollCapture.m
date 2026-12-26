@@ -265,9 +265,12 @@ static SRScrollBar *activeBar;
     // An interruption must revoke that request before the session ends.
     BOOL notify = !_cancelled && !_ending;
     _cancelled = YES;
-    uint64_t token = _token;
-    [self restoreEditor:restore];
-    if (notify) sr_scroll_action(token, false);
+    if (notify) sr_scroll_action(_token, false);
+    // A display notification can arrive during a GPUI update. Revoke any
+    // pending read now, then return focus outside the notification stack.
+    // Closing the source must also revoke a previously queued restoration.
+    if (restore) [self end];
+    else [self restoreEditor:NO];
 }
 
 - (void)restoreEditor:(BOOL)restore {

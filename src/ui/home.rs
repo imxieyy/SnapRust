@@ -79,8 +79,8 @@ pub fn open(cx: &mut App, images: Option<Vec<Picture>>) {
 
 impl Home {
     pub(crate) fn reload_toolbar(&mut self) {
-        if self.history.is_none() {
-            self.toolbar_order.reload();
+        if self.history.is_none() && self.toolbar_order.reload() {
+            self.toolbar_order.dismiss();
         }
     }
 

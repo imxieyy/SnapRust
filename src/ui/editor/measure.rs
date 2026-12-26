@@ -243,7 +243,7 @@ async fn round(cx: &mut AsyncApp, events: &Events, session: u64, text_only: bool
         .map_err(|_| "open")?;
     editor
         .update(cx, |_, window, _| {
-            platform::overlay(window, display, session)
+            platform::overlay(window, display, session, false)
         })
         .map_err(|_| "overlay")?;
     visible(cx, editor, false).await?;

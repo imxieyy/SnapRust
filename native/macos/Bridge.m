@@ -84,7 +84,7 @@ bool sr_backdrop(void *view, void *surface, const double frame[4]) {
     return true;
 }
 
-void sr_overlay(void *view, uint32_t displayID, uint64_t token) {
+void sr_overlay(void *view, uint32_t displayID, uint64_t token, bool notify) {
     NSView *content = (__bridge NSView *)view;
     NSWindow *window = content.window;
     // Style and frame changes can reenter GPUI through the resize delegate.
@@ -103,6 +103,14 @@ void sr_overlay(void *view, uint32_t displayID, uint64_t token) {
         window.level = NSPopUpMenuWindowLevel;
         window.movable = NO;
         presentWindow(window, content, screen.frame);
+        // The operation may open a sheet, close the editor for a pin or
+        // temporarily hide it for scrolling. Only enqueue it after ordering.
+        if (notify) {
+            if (window.visible &&
+                [window.screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue] == displayID)
+                sr_overlay_presented(token);
+            else sr_lost_screen(token);
+        }
     });
 }
 

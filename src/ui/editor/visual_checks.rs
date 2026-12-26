@@ -10,6 +10,17 @@ impl Editor {
         assert!(self.can_edit());
         assert_eq!(self.capture.place(crop), [224., 105., 672., 420.]);
 
+        // Only the current window may consume a pending shortcut, once.
+        self.await_presentation(Some(Action::Tool(Tool::Rectangle)));
+        self.receive(self.session + 1, EditorReply::Presented, window, cx);
+        assert!(!self.can_edit() && self.tool == Tool::Select);
+        self.receive(self.session, EditorReply::Presented, window, cx);
+        assert!(self.can_edit() && self.tool == Tool::Rectangle);
+        self.action(Action::Tool(Tool::Select), window, cx);
+        self.receive(self.session, EditorReply::Presented, window, cx);
+        assert_eq!(self.tool, Tool::Select);
+        assert_eq!(self.crop, Some(crop));
+
         // Shrinking needs no native capture. A later failed expansion must
         // revert to this smaller selection and ignore other sessions.
         let smaller = [425, 211, 950, 600];
@@ -132,6 +143,28 @@ impl Editor {
         assert_eq!(*result, *self.flattened(crop));
     }
 
+    pub fn check_reopening_text(&self) {
+        assert_eq!(self.pending_text.as_ref().unwrap().target, Some(0));
+        assert_eq!(self.preview.layers().count(), 0);
+    }
+
+    pub fn check_replaced_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        assert!(self.can_edit());
+        assert_eq!(self.annotations.marks().len(), 1);
+        let updated = self.annotations.marks()[0].clone();
+        assert_eq!(updated.text, "修改后的中文\n第二行");
+        let crop = self.crop.unwrap();
+        let result = self.flattened(crop);
+        self.action(Action::Undo, window, cx);
+        let original = &self.annotations.marks()[0];
+        assert_eq!(original.text, "SnapRust 截图\n第二行");
+        assert_eq!(updated.points, original.points);
+        assert_eq!(updated.color, original.color);
+        assert_ne!(*result, *self.flattened(crop));
+        self.action(Action::Redo, window, cx);
+        assert_eq!(*result, *self.flattened(crop));
+    }
+
     pub fn cache_before_text(&mut self) {
         self.ocr.remember(self.crop.unwrap(), "original");
     }
@@ -195,6 +228,53 @@ impl Editor {
     pub fn check_more_open(&self) {
         assert!(self.more);
         assert_eq!(self.tool, Tool::Rectangle);
+        assert_eq!(self.crop, Some([384, 180, 1152, 720]));
+    }
+
+    pub fn check_arrangement(&self, moved: bool) {
+        use crate::ui::{Icon, toolbar::selection::BUTTONS};
+        let buttons = self.toolbar_order.buttons(BUTTONS);
+        assert_eq!(
+            buttons[0].icon,
+            if moved { Icon::Rectangle } else { Icon::Pin }
+        );
+        assert!(!self.toolbar_order.editing());
+        self.check_interaction();
+    }
+
+    pub fn check_object_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let crop = self.crop.unwrap();
+        let moved = self.selected().expect("selected rectangle").clone();
+        assert_eq!(moved.tool, Tool::Rectangle);
+        let pixels = self.flattened(crop);
+        self.action(Action::Undo, window, cx);
+        let original = &self.annotations.marks()[0];
+        assert!(original.points[0][0] < moved.points[0][0]);
+        assert_eq!(self.crop, Some(crop));
+        assert_ne!(*pixels, *self.flattened(crop));
+        self.action(Action::Redo, window, cx);
+        assert_eq!(*pixels, *self.flattened(crop));
+        self.select_mark(0);
+        self.action(Action::Color(0x388aff), window, cx);
+        self.action(Action::Width(5.), window, cx);
+        assert_eq!(self.selected().unwrap().color, [0x38, 0x8a, 0xff]);
+        assert_eq!(self.selected().unwrap().width, 5. * self.scale(window)[0]);
+    }
+
+    pub fn check_resized_mark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let resized = self.selected().unwrap().points.clone();
+        self.action(Action::Undo, window, cx);
+        let before = &self.annotations.marks()[0].points;
+        assert_eq!(before[0], resized[0]);
+        assert!(resized[1][0] > before[1][0] && resized[1][1] > before[1][1]);
+        self.action(Action::Redo, window, cx);
+        self.select_mark(0);
+        assert_eq!(self.selected().unwrap().points, resized);
+        assert_eq!(self.crop, Some([384, 180, 1152, 720]));
+    }
+
+    pub fn check_object_deleted(&self) {
+        assert!(self.annotations.marks().is_empty());
         assert_eq!(self.crop, Some([384, 180, 1152, 720]));
     }
 

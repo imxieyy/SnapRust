@@ -34,15 +34,24 @@ pub enum StartMode {
 }
 
 impl StartMode {
-    /// A live selection already contains the exact pixels to edit. Other
-    /// shortcuts apply their action after the user selects on a frozen image.
-    /// Standalone OCR owns its picker and never enters the editor.
-    pub fn editor_capture<D>(self) -> Option<(CaptureRequest<D>, Self)> {
+    /// Every region action starts with the live picker. Only a deliberate
+    /// full-screen capture or a color picker needs the entire display.
+    pub fn capture_request<D>(self) -> CaptureRequest<D> {
         match self {
-            Self::Ocr => None,
-            Self::Select => Some((CaptureRequest::ChooseRegion, Self::Full)),
-            Self::Scroll => Some((CaptureRequest::ChooseRegion, Self::Scroll)),
-            mode => Some((CaptureRequest::FullDisplay, mode)),
+            Self::Full | Self::Color => CaptureRequest::FullDisplay,
+            _ => CaptureRequest::ChooseRegion,
+        }
+    }
+
+    /// The picker has already confirmed these pixels. Run the requested
+    /// operation once after the native window is ready. A cancelled save or
+    /// failed export leaves an ordinary selection with its original offset.
+    /// Desktop hosts handle standalone OCR before opening an editor.
+    pub fn editor_launch(mut self) -> (Self, Option<Action>) {
+        if self == Self::Color {
+            (self, None)
+        } else {
+            (Self::Full, self.take_selection())
         }
     }
 
@@ -119,17 +128,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn live_selection_never_requests_an_initial_full_display() {
-        use CaptureRequest::{ChooseRegion, FullDisplay};
-        use StartMode::{Full, Ocr, Pin, Select};
-        assert_eq!(Select.editor_capture::<u64>(), Some((ChooseRegion, Full)));
+    fn region_shortcuts_wait_for_confirmation_and_keep_the_exact_crop() {
+        let crop = [71, 43, 942, 588];
+        for (mode, expected) in [
+            (StartMode::Select, None),
+            (StartMode::Pin, Some(Action::Pin)),
+            (StartMode::Copy, Some(Action::Copy)),
+            (StartMode::Save, Some(Action::Save)),
+            (StartMode::AnnotateText, Some(Action::Tool(Tool::Text))),
+            (StartMode::Qr, Some(Action::Recognize(RecognitionKind::Qr))),
+            (StartMode::Scroll, Some(Action::Scroll)),
+        ] {
+            assert_eq!(mode.capture_request::<u64>(), CaptureRequest::ChooseRegion);
+            let (launch, action) = mode.editor_launch();
+            assert_eq!(action, expected);
+            let (mut editing, selection) = launch.initial(crop);
+            assert_eq!(selection, Some(crop));
+            assert_eq!(editing, StartMode::Select);
+            assert_eq!(editing.take_selection(), None);
+        }
         assert_eq!(
-            StartMode::Scroll.editor_capture::<u32>(),
-            Some((ChooseRegion, StartMode::Scroll))
+            StartMode::Ocr.capture_request::<u32>(),
+            CaptureRequest::ChooseRegion
         );
-        assert_eq!(Full.editor_capture::<u32>(), Some((FullDisplay, Full)));
-        assert_eq!(Pin.editor_capture::<u64>(), Some((FullDisplay, Pin)));
-        assert_eq!(Ocr.editor_capture::<u32>(), None);
+    }
+
+    #[test]
+    fn full_display_selects_every_pixel_but_color_waits_for_input() {
+        let bounds = [0, 0, 1920, 1080];
+        for mode in [StartMode::Full, StartMode::Color] {
+            assert_eq!(mode.capture_request::<u64>(), CaptureRequest::FullDisplay);
+            assert_eq!(mode.editor_launch(), (mode, None));
+        }
+        assert_eq!(
+            StartMode::Full.initial(bounds),
+            (StartMode::Select, Some(bounds))
+        );
+        assert_eq!(StartMode::Color.initial(bounds), (StartMode::Color, None));
     }
 
     #[test]

@@ -133,38 +133,6 @@ impl Editor {
         self.pointer = self.position(window.mouse_position(), window);
         self.invalidate_selection();
     }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn launch_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // AppKit orders the overlay on the next main-queue iteration. Don't
-        // hide a window before it has actually moved to its target display.
-        self.scroll_task = Some(cx.spawn_in(window, async move |editor, cx| {
-            for _ in 0..60 {
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
-                let waiting = editor.update_in(cx, |view, window, cx| {
-                    if !view.can_edit() {
-                        return false;
-                    }
-                    if !crate::platform::overlay_visible(window) {
-                        return true;
-                    }
-                    view.action(super::Action::Scroll, window, cx);
-                    false
-                });
-                if !matches!(waiting, Ok(true)) {
-                    return;
-                }
-            }
-            let _ = editor.update_in(cx, |view, _, cx| {
-                if view.can_edit() {
-                    view.notice = "长截图未启动，请点选区工具栏中的长截图重试。".into();
-                    cx.notify();
-                }
-            });
-        }));
-    }
 }
 
 // Wait for a control action even between frames. A late callback must not

@@ -127,6 +127,11 @@ impl Editor {
             Action::Recognize(RecognitionKind::Text) => self.begin_reading(),
             Action::Recognize(kind) => self.recognize(kind, window, cx),
             Action::Close => {
+                #[cfg(target_os = "macos")]
+                if matches!(self.state, EditorState::Presenting(_)) {
+                    window.remove_window();
+                    return;
+                }
                 // A sheet owns Escape while open. Saving must finish first.
                 if matches!(
                     self.state,

@@ -11,7 +11,14 @@ void sr_type_sample(void *view) {
         if (!window || window.visible || window.attachedSheet ||
             ![window.firstResponder isKindOfClass:NSTextView.class]) abort();
         NSTextView *field = (NSTextView *)window.firstResponder;
-        [field insertText:@"SnapRust 截图\n第二行" replacementRange:NSMakeRange(NSNotFound, 0)];
+        NSString *original = @"SnapRust 截图\n第二行";
+        if (field.string.length) {
+            // A double-click must carry the exact original into AppKit.
+            if (![field.string isEqualToString:original]) abort();
+            [field insertText:@"修改后的中文\n第二行" replacementRange:NSMakeRange(0, original.length)];
+        } else {
+            [field insertText:original replacementRange:NSMakeRange(NSNotFound, 0)];
+        }
     });
 }
 

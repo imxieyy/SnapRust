@@ -42,7 +42,7 @@ pub fn run(cx: &mut App) {
         exercise_modes(cx, &events).await;
         exercise_region(cx, &events).await;
         println!(
-            "All 14 launcher actions, 10 editor modes, shortcut settings, region capture, toolbar, inline text, OCR, QR and long-image review checks passed."
+            "All 14 launcher actions, 10 editor modes, shortcut settings, region capture, toolbar sorting, shape edits, inline text re-editing, OCR, QR and long-image review checks passed."
         );
         cx.update(|cx| cx.quit());
     })
@@ -360,6 +360,42 @@ async fn exercise_inline_text(
             v.check_text_commit(window, cx);
         })
         .unwrap();
+
+    // Reopen a committed label using a real GPUI double-click. The hidden
+    // NSTextView verifies the initial value before replacing the text.
+    let handle = editor.into();
+    dispatch(handle, cx, key("v"));
+    dispatch(
+        handle,
+        cx,
+        PlatformInput::MouseDown(MouseDownEvent {
+            position: point(px(420.), px(314.)),
+            button: MouseButton::Left,
+            click_count: 2,
+            ..Default::default()
+        }),
+    );
+    dispatch(handle, cx, up(420., 314.));
+    editor
+        .update(cx, |v, window, _| {
+            v.check_reopening_text();
+            crate::platform::type_sample(window);
+        })
+        .unwrap();
+    click(handle, cx, 610., 340.);
+    let Event::Editor {
+        session: 101,
+        reply: reply @ EditorReply::Dialog(DialogResult::Annotation(_)),
+    } = events.recv().await.unwrap()
+    else {
+        panic!("missing replacement text")
+    };
+    editor
+        .update(cx, |v, window, cx| {
+            v.receive(101, reply, window, cx);
+            v.check_replaced_text(window, cx);
+        })
+        .unwrap();
 }
 
 // Hit-test the actual GPUI controls. Synthetic clicks stay in the test app.
@@ -395,6 +431,38 @@ fn click(handle: AnyWindowHandle, cx: &mut AsyncApp, x: f32, y: f32) {
     dispatch(handle, cx, up(x, y));
 }
 
+fn right_click(handle: AnyWindowHandle, cx: &mut AsyncApp, x: f32, y: f32) {
+    let position = point(px(x), px(y));
+    dispatch(
+        handle,
+        cx,
+        PlatformInput::MouseDown(MouseDownEvent {
+            position,
+            button: MouseButton::Right,
+            click_count: 1,
+            ..Default::default()
+        }),
+    );
+    dispatch(
+        handle,
+        cx,
+        PlatformInput::MouseUp(MouseUpEvent {
+            position,
+            button: MouseButton::Right,
+            click_count: 1,
+            ..Default::default()
+        }),
+    );
+}
+
+fn key(stroke: &'static str) -> PlatformInput {
+    PlatformInput::KeyDown(KeyDownEvent {
+        keystroke: Keystroke::parse(stroke).unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    })
+}
+
 fn verify_home(
     handle: WindowHandle<home::Home>,
     cx: &mut AsyncApp,
@@ -425,6 +493,25 @@ fn verify_home(
         };
         assert_eq!(action, expected);
     }
+    // Reorder Pin without activating it. The second button now sends Copy.
+    let y = home::HEIGHT / 2.;
+    right_click(handle.into(), cx, 79., y);
+    dispatch(handle.into(), cx, key("right"));
+    dispatch(handle.into(), cx, key("escape"));
+    assert!(events.is_empty());
+    click(handle.into(), cx, 79., y);
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Event::Command(Command::Capture(Copy)))
+    ));
+    right_click(handle.into(), cx, 115., y);
+    click(handle.into(), cx, 67., y);
+    assert!(events.is_empty());
+    click(handle.into(), cx, 79., y);
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Event::Command(Command::Capture(Pin)))
+    ));
     dispatch(
         handle.into(),
         cx,
@@ -442,13 +529,6 @@ const BRUSH_X: f32 = 504.;
 
 fn exercise_tools(handle: WindowHandle<Editor>, cx: &mut AsyncApp) {
     let mut input = |event| dispatch(handle.into(), cx, event);
-    let key = |s| {
-        PlatformInput::KeyDown(KeyDownEvent {
-            keystroke: Keystroke::parse(s).unwrap(),
-            is_held: false,
-            prefer_character_input: false,
-        })
-    };
     // A single click over the sample ticket snaps to its bounds.
     input(down(410., 305.));
     input(up(410., 305.));
@@ -469,6 +549,37 @@ fn exercise_tools(handle: WindowHandle<Editor>, cx: &mut AsyncApp) {
     handle
         .update(cx, |view, _, _| view.check_interaction())
         .unwrap();
+
+    right_click(handle.into(), cx, RECTANGLE_X, TOOLBAR_Y);
+    click(handle.into(), cx, 334., TOOLBAR_Y);
+    handle
+        .update(cx, |view, _, _| view.check_arrangement(true))
+        .unwrap();
+    right_click(handle.into(), cx, 334., TOOLBAR_Y);
+    click(handle.into(), cx, RECTANGLE_X, TOOLBAR_Y);
+    handle
+        .update(cx, |view, _, _| view.check_arrangement(false))
+        .unwrap();
+
+    // Drag an existing stroke, then verify that undo only reverts this drag.
+    dispatch(handle.into(), cx, key("v"));
+    dispatch(handle.into(), cx, down(310., 374.));
+    dispatch(handle.into(), cx, up(335., 386.));
+    handle
+        .update(cx, |view, window, cx| view.check_object_edit(window, cx))
+        .unwrap();
+    // The rectangle moved by 25 x 12 points. Grow its bottom-right grip
+    // without resizing the underlying screenshot.
+    dispatch(handle.into(), cx, down(391., 429.));
+    dispatch(handle.into(), cx, up(411., 449.));
+    handle
+        .update(cx, |view, window, cx| view.check_resized_mark(window, cx))
+        .unwrap();
+    dispatch(handle.into(), cx, key("backspace"));
+    handle
+        .update(cx, |view, _, _| view.check_object_deleted())
+        .unwrap();
+    dispatch(handle.into(), cx, key("cmd-z"));
 }
 
 // Validate the complete native Vision -> C callback -> Rust channel path.

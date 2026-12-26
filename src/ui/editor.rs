@@ -39,6 +39,8 @@ use std::sync::Arc;
 #[derive(Clone, Copy, PartialEq)]
 enum EditorState {
     Ready,
+    #[cfg(target_os = "macos")]
+    Presenting(Action),
     Recapturing,
     Scrolling,
     Dialog,
@@ -145,6 +147,15 @@ impl Editor {
         this.pointer = this.position(window.mouse_position(), window);
         (this.mode, this.crop) = mode.initial(bounds);
         this
+    }
+
+    // AppKit orders the overlay asynchronously. Do not expose tools or
+    // accept gestures while a one-shot action is waiting for its owner.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn await_presentation(&mut self, action: Option<Action>) {
+        if let Some(action) = action {
+            self.state = EditorState::Presenting(action);
+        }
     }
 
     pub(crate) fn reload_toolbar(&mut self) -> bool {

@@ -2,6 +2,7 @@
 // string crosses into Rust. The insertion point and border never get exported.
 #import "SnapRust.h"
 #import "AnnotationFocus.h"
+#import "desktop/KeyChord.h"
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
@@ -15,15 +16,28 @@ void sr_prepare_inline_text(void *view) {
     });
 }
 
+typedef NS_ENUM(NSInteger, SRTextOutcome) {
+    SRTextCancel, SRTextConfirm, SRTextSave
+};
+
 @interface SRAnnotationView : NSTextView
 @property (nonatomic, weak) NSView *editor;
 @property (nonatomic) uint64_t token;
 @property (nonatomic) NSRect available;
 - (void)fitText;
-- (void)finish:(BOOL)commit;
+- (void)finish:(SRTextOutcome)outcome;
 @end
 
-@implementation SRAnnotationView
+@implementation SRAnnotationView {
+    NSUndoManager *_draftUndo;
+}
+
+// A window's default undo manager survives individual annotation fields.
+// Only this draft should receive Command-Z while the user is typing.
+- (NSUndoManager *)undoManager {
+    if (!_draftUndo) _draftUndo = [NSUndoManager new];
+    return _draftUndo;
+}
 
 - (void)fitText {
     NSScrollView *scroll = self.enclosingScrollView;
@@ -51,28 +65,31 @@ void sr_prepare_inline_text(void *view) {
     [self fitText];
 }
 
-- (void)finish:(BOOL)commit {
+- (void)finish:(SRTextOutcome)outcome {
     NSView *editor = self.editor;
     if (!editor) return;
     self.editor = nil;
     NSScrollView *scroll = self.enclosingScrollView;
-    NSString *text = commit ? [self.string copy] : nil;
     uint64_t token = self.token;
     [editor.window makeFirstResponder:editor];
+    // Resigning the field lets the input context finalize composition.
+    NSString *text = outcome == SRTextCancel ? nil : [self.string copy];
+    [_draftUndo removeAllActions];
     [scroll removeFromSuperview];
-    sr_dialog_done(token, SRInlineText, text.UTF8String);
+    if (outcome == SRTextSave) sr_save_annotation(token, text.UTF8String);
+    else sr_dialog_done(token, SRInlineText, text.UTF8String);
 }
 
 - (void)keyDown:(NSEvent *)event {
     // A composing input method gets first use of Return and Escape.
     if (!self.hasMarkedText) {
         if (event.keyCode == kVK_Escape) {
-            [self finish:NO];
+            [self finish:SRTextCancel];
             return;
         }
         if (event.keyCode == kVK_Return || event.keyCode == kVK_ANSI_KeypadEnter) {
             if (event.modifierFlags & NSEventModifierFlagShift) [self insertNewline:nil];
-            else [self finish:YES];
+            else [self finish:SRTextConfirm];
             return;
         }
     }
@@ -80,22 +97,33 @@ void sr_prepare_inline_text(void *view) {
 }
 
 // The menu-bar app has no standard Edit menu to dispatch these commands.
-- (BOOL)performKeyEquivalent:(NSEvent *)event {
-    NSEventModifierFlags flags = event.modifierFlags & (NSEventModifierFlagCommand |
-        NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption);
-    NSString *key = event.charactersIgnoringModifiers.lowercaseString;
-    if (self.window.firstResponder != self) return NO;
-    if (flags == (NSEventModifierFlagCommand | NSEventModifierFlagShift) && [key isEqual:@"z"]) {
-        [self.undoManager redo];
-        return YES;
-    }
-    if (flags != NSEventModifierFlagCommand) return [super performKeyEquivalent:event];
+- (BOOL)editWithCommand:(NSString *)key {
     if ([key isEqual:@"a"]) [self selectAll:nil];
     else if ([key isEqual:@"c"]) [self copy:nil];
     else if ([key isEqual:@"v"]) [self pasteAsPlainText:nil];
     else if ([key isEqual:@"x"]) [self cut:nil];
     else if ([key isEqual:@"z"]) [self.undoManager undo];
-    else return [super performKeyEquivalent:event];
+    else return NO;
+    return YES;
+}
+
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if (self.window.firstResponder != self) return NO;
+    // A bare or Option-modified character can be text even when the user
+    // chose that key for Save. Leave composition and typing inside AppKit.
+    if (self.hasMarkedText || !(event.modifierFlags & NSEventModifierFlagCommand)) {
+        return [super performKeyEquivalent:event];
+    }
+    NSEventModifierFlags flags = event.modifierFlags & (NSEventModifierFlagCommand |
+        NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption);
+    NSString *key = event.charactersIgnoringModifiers.lowercaseString;
+    if (flags == (NSEventModifierFlagCommand | NSEventModifierFlagShift) && [key isEqual:@"z"]) {
+        [self.undoManager redo];
+        return YES;
+    }
+    if (flags == NSEventModifierFlagCommand && [self editWithCommand:key]) return YES;
+    if (!sr_inline_save_chord(SREditorChord(event).UTF8String)) return [super performKeyEquivalent:event];
+    if (!event.isARepeat) [self finish:SRTextSave];
     return YES;
 }
 @end
@@ -149,7 +177,7 @@ static void installTextView(NSView *editor, uint64_t token, NSRect bounds, CGFlo
 
     // The user may have switched apps since selecting T.
     [SRAnnotationFocus activateForEditor:window];
-    if (![window makeFirstResponder:field] || window.firstResponder != field) [field finish:NO];
+    if (![window makeFirstResponder:field] || window.firstResponder != field) [field finish:SRTextCancel];
 }
 
 // GPUI lends the view on the main thread. Wait for its event handler to
@@ -173,7 +201,7 @@ void sr_commit_inline_text(void *view, uint64_t token) {
             if (![child isKindOfClass:NSScrollView.class]) continue;
             SRAnnotationView *field = ((NSScrollView *)child).documentView;
             if ([field isKindOfClass:SRAnnotationView.class] && field.editor == editor && field.token == token) {
-                [field finish:YES];
+                [field finish:SRTextConfirm];
                 return;
             }
         }

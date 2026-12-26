@@ -17,7 +17,6 @@ use crate::{
     ui::editor::{Editor, StartMode},
 };
 use gpui::{App, AsyncApp, QuitMode, WindowHandle, WindowOptions};
-use snaprust_core::actions::{Action, CaptureRequest};
 use std::path::PathBuf;
 
 pub(super) async fn enable_rendering(cx: &mut AsyncApp) -> bool {
@@ -185,26 +184,6 @@ fn refresh_bindings(cx: &mut AsyncApp) {
     }
 }
 
-// Windows uses the live picker for all region actions. Never grab a full
-// desktop behind a Pin, Save, Copy or recognition shortcut before confirmation.
-fn capture_request(mode: StartMode) -> CaptureRequest<platform::ScreenId> {
-    match mode {
-        StartMode::Full | StartMode::Color => CaptureRequest::FullDisplay,
-        _ => CaptureRequest::ChooseRegion,
-    }
-}
-
-// The native picker has already confirmed a crop, including its screen offset.
-// Consume the launcher action once, so a cancelled save (or failed export)
-// leaves the same selection in the ordinary editor. Color waits for a click.
-fn editor_launch(mut mode: StartMode) -> (StartMode, Option<Action>) {
-    if mode == StartMode::Color {
-        (mode, None)
-    } else {
-        (StartMode::Full, mode.take_selection())
-    }
-}
-
 #[derive(Default)]
 struct Host {
     one_shot: bool,
@@ -340,7 +319,7 @@ impl Host {
     fn begin_capture(&mut self, mode: StartMode) {
         if let Some(capture) = platform::SERVICES.capture {
             self.request = ScreenRequest::Capture(mode);
-            capture(capture_request(mode));
+            capture(mode.capture_request());
         }
     }
 
@@ -432,7 +411,7 @@ impl Host {
             );
             return;
         }
-        let (mode, action) = editor_launch(mode);
+        let (mode, action) = mode.editor_launch();
         let Some(editor) = open_editor(cx, options(monitor), shot, self.session, mode).await else {
             return;
         };
@@ -483,47 +462,6 @@ fn options(monitor: Monitor) -> WindowOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn region_shortcuts_wait_for_confirmation_and_keep_the_exact_crop() {
-        use crate::paint::Tool;
-        let crop = [71, 43, 942, 588];
-        for (mode, expected) in [
-            (StartMode::Select, None),
-            (StartMode::Pin, Some(Action::Pin)),
-            (StartMode::Copy, Some(Action::Copy)),
-            (StartMode::Save, Some(Action::Save)),
-            (StartMode::AnnotateText, Some(Action::Tool(Tool::Text))),
-            (StartMode::Qr, Some(Action::Recognize(RecognitionKind::Qr))),
-            (StartMode::Scroll, Some(Action::Scroll)),
-        ] {
-            assert_eq!(capture_request(mode), CaptureRequest::ChooseRegion);
-            let (launch, action) = editor_launch(mode);
-            assert_eq!(action, expected);
-            let (mut editing, selection) = launch.initial(crop);
-            assert_eq!(selection, Some(crop));
-            assert_eq!(editing, StartMode::Select);
-            assert_eq!(editing.take_selection(), None);
-        }
-        assert_eq!(
-            capture_request(StartMode::Ocr),
-            CaptureRequest::ChooseRegion
-        );
-    }
-
-    #[test]
-    fn full_display_selects_every_pixel_but_color_waits_for_input() {
-        let bounds = [0, 0, 1920, 1080];
-        for mode in [StartMode::Full, StartMode::Color] {
-            assert_eq!(capture_request(mode), CaptureRequest::FullDisplay);
-            assert_eq!(editor_launch(mode), (mode, None));
-        }
-        assert_eq!(
-            StartMode::Full.initial(bounds),
-            (StartMode::Select, Some(bounds))
-        );
-        assert_eq!(StartMode::Color.initial(bounds), (StartMode::Color, None));
-    }
 
     #[test]
     #[ignore = "Opens native editor windows and pins with generated pixels"]

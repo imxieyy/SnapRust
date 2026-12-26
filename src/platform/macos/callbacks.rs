@@ -39,6 +39,11 @@ unsafe fn utf8(ptr: *const c_char) -> Option<String> {
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn sr_overlay_presented(token: u64) {
+    events::reply(token, EditorReply::Presented);
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn sr_lost_screen(token: u64) {
     events::reply(token, EditorReply::ScreenLost);
 }
@@ -154,6 +159,24 @@ extern "C" fn sr_recognized(
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn sr_inline_save_chord(chord: *const c_char) -> bool {
+    // SAFETY: The field lends its canonical shortcut during this synchronous
+    // main-thread query. Never retain the event or its text.
+    unsafe { utf8(chord) }.is_some_and(|s| crate::ui::editor::bindings::is_save_chord(&s))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn sr_save_annotation(token: u64, text: *const c_char) {
+    // SAFETY: InlineText.m keeps the string alive until the callback returns.
+    // Only an owned copy reaches the event loop, after the field relinquishes focus.
+    let reply = match unsafe { utf8(text) } {
+        Some(text) => EditorReply::SaveAnnotation(text),
+        None => EditorReply::Dialog(events::DialogResult::Cancelled),
+    };
+    events::reply(token, reply);
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn sr_dialog_done(token: u64, kind: i32, text: *const c_char) {
     // SAFETY: Dialogs.m and InlineText.m lend a C string for the duration of
     // this callback or pass NULL on cancellation. Copy it before returning.
@@ -164,6 +187,23 @@ extern "C" fn sr_dialog_done(token: u64, kind: i32, text: *const c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_save_uses_the_current_binding_including_unbinding() {
+        use crate::ui::editor::bindings;
+
+        let save = (0..bindings::COUNT)
+            .find(|&i| bindings::default_binding(i) == "cmd-s")
+            .unwrap();
+        assert!(sr_inline_save_chord(c"cmd-s".as_ptr()));
+        bindings::set(save, "shift-cmd-k").unwrap();
+        assert!(!sr_inline_save_chord(c"cmd-s".as_ptr()));
+        assert!(sr_inline_save_chord(c"shift-cmd-k".as_ptr()));
+        bindings::set(save, "").unwrap();
+        assert!(!sr_inline_save_chord(c"shift-cmd-k".as_ptr()));
+        assert!(!sr_inline_save_chord(c"".as_ptr()));
+        bindings::reset();
+    }
 
     #[test]
     fn retina_and_fractional_bounds() {

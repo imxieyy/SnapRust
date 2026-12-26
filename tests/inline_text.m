@@ -31,6 +31,19 @@
 static uint64_t expectedToken;
 static NSUInteger replies;
 static NSString *result;
+static NSString *saveBinding = @"cmd-s";
+static BOOL saved;
+
+bool sr_inline_save_chord(const char *chord) {
+    assert(NSThread.isMainThread && chord);
+    return [saveBinding isEqualToString:[NSString stringWithUTF8String:chord]];
+}
+
+void sr_save_annotation(uint64_t token, const char *text) {
+    assert(!saved && text);
+    saved = YES;
+    sr_dialog_done(token, SRInlineText, text);
+}
 
 void sr_dialog_done(uint64_t token, int kind, const char *text) {
     assert(NSThread.isMainThread && token == expectedToken && kind == SRInlineText);
@@ -70,6 +83,7 @@ static void testTextToolFocus(EditorView *editor, CapturePanel *panel) {
 static NSTextView *begin(NSView *editor, uint64_t token, NSString *initial) {
     expectedToken = token;
     replies = 0;
+    saved = NO;
     result = nil;
     sr_begin_inline_text((__bridge void *)editor, token, 63, 47, 220, 100, 22, 0xff5147,
                          initial.UTF8String);
@@ -106,6 +120,13 @@ static void checkFinished(NSView *editor, NSTextView *field, NSString *text) {
     assert(!editor.window.visible && !editor.window.attachedSheet);
 }
 
+static BOOL shortcut(NSTextView *field, NSString *key, NSEventModifierFlags modifiers, BOOL repeat) {
+    NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+        modifierFlags:modifiers timestamp:1 windowNumber:field.window.windowNumber context:nil
+        characters:key charactersIgnoringModifiers:key isARepeat:repeat keyCode:0];
+    return [field.window performKeyEquivalent:event];
+}
+
 static void testTyping(NSView *editor) {
     NSTextView *field = begin(editor, 41, @"");
     CGFloat firstHeight = NSHeight(field.enclosingScrollView.frame);
@@ -133,9 +154,46 @@ static void testCancellation(NSView *editor) {
 
 static void testReopen(NSView *editor) {
     NSTextView *field = begin(editor, 44, @"第一行 😊\n第二行");
+    assert(!field.undoManager.canUndo);
     [field insertText:@"追加" replacementRange:NSMakeRange(NSNotFound, 0)];
+    assert(shortcut(field, @"z", NSEventModifierFlagCommand, NO));
+    assert([field.string isEqual:@"第一行 😊\n第二行"] && !field.undoManager.canUndo);
+    assert(shortcut(field, @"z", NSEventModifierFlagCommand | NSEventModifierFlagShift, NO));
     key(field, kVK_Return, 0);
     checkFinished(editor, field, @"第一行 😊\n第二行追加");
+}
+
+static void testSaveEditedText(NSView *editor) {
+    NSTextView *field = begin(editor, 45, @"重编 😀");
+    NSRange insertion = NSMakeRange(NSNotFound, 0);
+    [field setMarkedText:@"ji" selectedRange:NSMakeRange(2, 0) replacementRange:insertion];
+    assert(field.hasMarkedText);
+    shortcut(field, @"s", NSEventModifierFlagCommand, NO);
+    assert(field.hasMarkedText && !saved && !replies);
+    [field insertText:@"辑" replacementRange:insertion];
+    assert(!field.hasMarkedText && !field.undoManager.canRedo);
+    assert(shortcut(field, @"s", NSEventModifierFlagCommand, YES));
+    assert(!saved && !replies);
+    assert(shortcut(field, @"s", NSEventModifierFlagCommand, NO));
+    assert(saved);
+    sr_commit_inline_text((__bridge void *)editor, 45);
+    drain();
+    checkFinished(editor, field, @"重编 😀辑");
+
+    field = begin(editor, 46, @"原文字");
+    saveBinding = @"s";
+    shortcut(field, @"s", 0, NO);
+    saveBinding = @"cmd-a";
+    assert(shortcut(field, @"a", NSEventModifierFlagCommand, NO));
+    assert(field.selectedRange.length == field.string.length);
+    saveBinding = @"shift-cmd-k";
+    shortcut(field, @"s", NSEventModifierFlagCommand, NO);
+    assert(!saved && !replies);
+    [field insertText:@"替换文字" replacementRange:insertion];
+    assert(shortcut(field, @"K", NSEventModifierFlagCommand | NSEventModifierFlagShift, NO));
+    assert(saved);
+    checkFinished(editor, field, @"替换文字");
+    saveBinding = @"cmd-s";
 }
 
 static void testCommit(NSView *editor) {
@@ -173,8 +231,9 @@ int main(void) {
         testTyping(editor);
         testCancellation(editor);
         testReopen(editor);
+        testSaveEditedText(editor);
         testCommit(editor);
-        puts("PASS: text tool activation, placement, marked text, multiline input, Escape, focus and single commit");
+        puts("PASS: inline text focus, IME, re-editing, isolated undo, Escape, custom save and single commit");
     }
     return 0;
 }

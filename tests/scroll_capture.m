@@ -193,6 +193,9 @@ static void captureGuards(void) {
     assert(callbacks == 1 && lastFinish && SRScrollCanCapture(11, display, screenBounds));
     [center postNotificationName:NSApplicationDidChangeScreenParametersNotification object:NSApp];
     assert(callbacks == 2 && !lastFinish && lastToken == 11);
+    // Revoke the read immediately; restoring focus inside the display-change
+    // callback can reenter a GPUI update that still borrows this editor.
+    assert(!SRScrollCanCapture(11, display, screenBounds) && !source.visible);
     end(11);
 
     bar = start(12);
@@ -232,6 +235,15 @@ static void interruptions(void) {
     drain();
     assert(!activeBar && !shown.count && !source.visible);
     assert(callbacks == 1 && lastToken == 7 && !lastFinish);
+
+    // A source closing while restoration is queued must stay closed.
+    [source makeKeyAndOrderFront:nil];
+    start(15);
+    [center postNotificationName:NSApplicationDidChangeScreenParametersNotification object:NSApp];
+    assert(!source.visible && callbacks == 1 && !lastFinish);
+    [center postNotificationName:NSWindowWillCloseNotification object:source];
+    drain();
+    assert(!activeBar && !source.visible && !shown.count && callbacks == 1);
 
     // The editor may disappear or the request may end before deferred show.
     [source makeKeyAndOrderFront:nil];

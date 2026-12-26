@@ -2,6 +2,7 @@
 //! process. Only dimensions, elapsed times and static failure stages leave it.
 use super::*;
 use crate::capture::Picture;
+use snaprust_core::actions::CaptureRequest;
 use snaprust_core::output::{Destination, Export, encode};
 use std::{
     cell::Cell,

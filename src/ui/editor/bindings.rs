@@ -237,6 +237,11 @@ pub(in crate::ui) fn index(action: Action) -> Option<usize> {
         .position(|command| command.button.action == action)
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn is_save_chord(chord: &str) -> bool {
+    BINDINGS.with_borrow(|bindings| bindings.action(chord) == Some(Action::Save))
+}
+
 pub(super) fn key_label(action: Action) -> Option<String> {
     let index = index(action)?;
     BINDINGS.with_borrow(|bindings| {

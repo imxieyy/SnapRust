@@ -81,7 +81,7 @@ unsafe extern "C" {
     ) -> *mut c_void;
     pub(super) fn sr_surface_release(surface: *mut c_void);
     pub(super) fn sr_backdrop(view: *mut c_void, surface: *mut c_void, frame: *const f64) -> bool;
-    pub(super) fn sr_overlay(view: *mut c_void, display: u32, token: u64);
+    pub(super) fn sr_overlay(view: *mut c_void, display: u32, token: u64, notify: bool);
     pub(super) fn sr_sample(rgba: *mut u8, width: u32, height: u32);
     pub(super) fn CGDataProviderCreateWithData(
         info: *mut c_void,

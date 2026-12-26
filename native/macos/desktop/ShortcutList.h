@@ -11,6 +11,7 @@
 @end
 
 @interface SRShortcutList : NSView
+- (instancetype)initWithViewport:(NSSize)viewport;
 - (void)addSection:(NSString *)title hint:(NSString *)hint;
 - (void)addToolbarItem:(NSInteger)row count:(NSInteger)count title:(NSString *)title
                   icon:(NSImage *)icon shortcut:(NSInteger)shortcut binding:(NSString *)binding

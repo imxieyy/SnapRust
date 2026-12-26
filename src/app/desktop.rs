@@ -266,13 +266,13 @@ impl SnapRust {
     }
 
     fn begin_capture(&mut self, mode: StartMode) {
-        if let Some((request, editor_mode)) = mode.editor_capture() {
+        if mode != StartMode::Ocr {
             let Some(capture) = platform::SERVICES.capture else {
                 platform::message("当前平台暂不支持屏幕截图。");
                 return;
             };
-            self.request = ScreenRequest::Capture(editor_mode);
-            capture(request);
+            self.request = ScreenRequest::Capture(mode);
+            capture(mode.capture_request());
             return;
         }
 
@@ -315,13 +315,18 @@ impl SnapRust {
         let session = self.session;
         let display = shot.display;
         let options = editor_options(&shot);
+        // The sample ticket still needs a selection. A live crop has
+        // already been chosen, even when it covers only part of a display.
+        let (mode, action) = if shot.practice {
+            (StartMode::Select, None)
+        } else {
+            mode.editor_launch()
+        };
         if let Some(editor) = super::open_editor(cx, options, shot, session, mode).await {
-            let _ = editor.update(cx, |_, window, _| {
-                platform::overlay(window, display, session)
+            let _ = editor.update(cx, |view, window, _| {
+                view.await_presentation(action);
+                platform::overlay(window, display, session, action.is_some());
             });
-            if mode == StartMode::Scroll {
-                let _ = editor.update(cx, |view, window, cx| view.launch_scroll(window, cx));
-            }
         }
     }
 }

@@ -94,6 +94,7 @@ impl Editor {
     pub(super) fn finish_text(
         &mut self,
         text: String,
+        native_action: Option<Action>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -117,9 +118,9 @@ impl Editor {
                 self.invalidate_selection();
             }
         }
-        // Copy, Pin, save and OCR must see the just-committed pixels on the
-        // first click. Empty input leaves both the image and undo stack alone.
-        if let Some(action) = then {
+        // A queued toolbar action takes priority over an overlapping native
+        // save shortcut. Both consume the same draft and must run only once.
+        if let Some(action) = then.or(native_action) {
             self.action(action, window, cx);
         }
     }

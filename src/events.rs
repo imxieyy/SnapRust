@@ -68,10 +68,11 @@ pub enum Shortcut {
 }
 
 pub enum EditorReply {
-    #[cfg(windows)]
     SaveAnnotation(String),
     #[cfg(target_os = "macos")]
     ScreenLost,
+    #[cfg(target_os = "macos")]
+    Presented,
     Recaptured(Option<Capture>),
     Recognition(Result<Recognition, String>),
     Dialog(DialogResult),

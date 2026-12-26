@@ -33,7 +33,7 @@ pub(super) fn save(path: &Path, icons: &[Icon]) -> io::Result<()> {
     preferences::replace(path, &data, LIMIT)
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::toolbar::{Edit, Order};

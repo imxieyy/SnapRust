@@ -328,8 +328,7 @@ typedef NS_ENUM(NSInteger, SRShortcutTab) {
 }
 
 - (void)reloadRowsAtOffset:(CGFloat)offset {
-    NSRect bounds = NSMakeRect(0, 0, _scroll.contentSize.width, 0);
-    SRShortcutList *list = [[SRShortcutList alloc] initWithFrame:bounds];
+    SRShortcutList *list = [[SRShortcutList alloc] initWithViewport:_scroll.contentSize];
     _suggest.enabled = NO;
     switch (_groups.selectedSegment) {
         case SRToolbarTab: [self addToolbarRows:list]; break;

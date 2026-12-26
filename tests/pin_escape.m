@@ -20,7 +20,15 @@ void sr_command(int command) { (void)command; abort(); }
 @end
 
 static __weak TestPanel *testKey;
-static SRPinController *pins;
+// The test never observes or changes the user's active application.
+@interface TestController : SRPinController
+@property pid_t simulatedFront;
+@end
+@implementation TestController
+- (pid_t)frontmostPID { return self.simulatedFront; }
+@end
+
+static TestController *pins;
 
 @implementation TestPanel
 - (NSWindow *)attachedSheet { return self.testSheet; }
@@ -151,6 +159,28 @@ static void testSourceHandoff(NSWindowLevel level) {
     assert(pin.closed == 1);
 }
 
+static void testStaleFocus(void) {
+    // A nonactivating panel can be key while another app owns the menu bar.
+    // Switching to a different app during either handoff must preserve its Esc.
+    pins.simulatedFront = 100;
+    TestPanel *editor = panel();
+    TestPanel *pin = newPin(editor);
+    pins.simulatedFront = 101;
+    finishSource(editor);
+    drain();
+    assert(pin.visible && !pin.keyWindow);
+    click(pin);
+    assert(pin.keyWindow);
+    TestPanel *pending = newPin(nil);
+    pins.simulatedFront = 102;
+    drain();
+    assert(pending.visible && !pending.keyWindow);
+    click(pending);
+    escape(pending, 0, NO);
+    assert(pending.closed == 1 && !pin.closed);
+    [pins closeAll];
+}
+
 static void testMultiplePins(void) {
     TestPanel *first = newPin(nil);
     TestPanel *second = newPin(nil);
@@ -234,8 +264,9 @@ static void testPinMenuState(void) {
 - (void)savePin:(id)sender;
 @end
 
-@interface SessionProbe : SRPinController
+@interface SessionProbe : TestController
 @property NSUInteger completions;
+@property BOOL requestedFocus;
 @property(nonatomic, copy) void (^saveResponse)(NSURL *);
 @end
 
@@ -254,7 +285,8 @@ static void testPinMenuState(void) {
     assert(NSThread.isMainThread && message.length);
     ++_completions;
 }
-- (BOOL)showImage:(CGImageRef)image frame:(NSRect)frame closing:(NSWindow *)source {
+- (BOOL)showImage:(CGImageRef)image frame:(NSRect)frame closing:(NSWindow *)source focus:(BOOL)focus {
+    self.requestedFocus = focus;
     assert(NSThread.isMainThread && image && CGImageGetWidth(image) == 2 && CGImageGetHeight(image) == 2);
     ++_completions;
     return YES;
@@ -333,7 +365,17 @@ static void testPendingPinOperations(void) {
     [probe decodeClipboardImage:encoded];
     assert(busy && probe.hasPendingOperations);
     for (int i = 0; i < 100 && busy; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
-    assert(!busy && !probe.hasPendingOperations && probe.completions == 3);
+    assert(!busy && !probe.hasPendingOperations && probe.completions == 3 && probe.requestedFocus);
+
+    // The main queue cannot receive the decode until the test pumps it.
+    [probe decodeClipboardImage:encoded];
+    ++probe.simulatedFront;
+    for (int i = 0; i < 100 && busy; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+    assert(!busy && probe.completions == 4 && !probe.requestedFocus);
+    [probe decodeClipboardImage:encoded];
+    [probe closeAll];
+    for (int i = 0; i < 100 && busy; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+    assert(!busy && probe.completions == 5 && !probe.requestedFocus);
     [probe invalidate];
 }
 
@@ -461,7 +503,7 @@ static void testFocusGuards(void) {
 int main(void) {
     @autoreleasepool {
         [[NSApplication sharedApplication] setActivationPolicy:NSApplicationActivationPolicyProhibited];
-        pins = [SRPinController new];
+        pins = [TestController new];
         testPinSource();
         testLongPinSource();
         testPinMenuState();
@@ -472,6 +514,7 @@ int main(void) {
         testSourceHandoff(NSNormalWindowLevel);
         testAnnotatedPin();
         testMultiplePins();
+        testStaleFocus();
         testFocusGuards();
         [pins invalidate];
         pins = nil;
