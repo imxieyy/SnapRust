@@ -33,6 +33,18 @@ impl Outcome {
     }
 }
 
+// A valid final image may already fill the entire budget. Starting or
+// continuing capture only makes sense if at least one more row can fit.
+fn size_notice(width: u32, height: u32) -> Option<&'static str> {
+    if !supported_size(width, height) {
+        return Some("选区至少 64 × 96 像素，单边最多 16000 像素，图像不超过 64 MiB。");
+    }
+    if !supported_size(width, height + 1) {
+        return Some("选区已达长图上限，请缩小选区后重试。");
+    }
+    None
+}
+
 impl Editor {
     pub(crate) fn scrolling(&self) -> bool {
         self.state == EditorState::Scrolling
@@ -52,10 +64,7 @@ impl Editor {
             return Some("请先撤销标注，完成长截图后再标注");
         }
         let [_, _, w, h] = self.selection_or_target();
-        if !supported_size(w, h) {
-            return Some("请框选至少 64 × 96 像素、像素数据不超过 64 MiB 的区域");
-        }
-        None
+        size_notice(w, h)
     }
 
     pub(super) fn start_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -184,6 +193,16 @@ fn next_delay(status: Status, finishing: bool, idle: Duration) -> Duration {
     }
 }
 
+fn frame_status(progress: Progress, [_, _, width, initial]: Rect, height: u32) -> Status {
+    match progress {
+        Progress::Added(_) if size_notice(width, height).is_some() => Status::Limit,
+        Progress::Unchanged if height == initial => Status::Initial,
+        Progress::Added(_) | Progress::Unchanged => Status::Appended,
+        Progress::NoMatch => Status::Misaligned,
+        Progress::Limit => Status::Limit,
+    }
+}
+
 async fn collect(
     session: &Session,
     source: FrozenFrame,
@@ -241,21 +260,15 @@ async fn collect(
             })
             .await;
         stitcher = next;
+        let height = stitcher.height();
+        let next_status = frame_status(progress, crop, height);
         if final_sample {
-            break match progress {
-                Progress::NoMatch => "末段未对齐，已保留拼接成功的部分。",
-                Progress::Limit => LIMIT_REACHED,
+            break match next_status {
+                Status::Misaligned => "末段未对齐，已保留拼接成功的部分。",
+                Status::Limit => LIMIT_REACHED,
                 _ => "",
             };
         }
-        let height = stitcher.height();
-        let next_status = match progress {
-            Progress::Added(_) => Status::Appended,
-            Progress::Unchanged if height == initial_height => Status::Initial,
-            Progress::Unchanged => Status::Appended,
-            Progress::NoMatch => Status::Misaligned,
-            Progress::Limit => Status::Limit,
-        };
         let appended = matches!(progress, Progress::Added(_));
         if appended {
             last_change = Instant::now();
@@ -286,6 +299,19 @@ async fn collect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_height_and_byte_limits_stop_sampling_on_the_last_added_row() {
+        // The last case leaves a few bytes, but not enough for another row.
+        for (width, limit) in [(64, 16_000), (4096, 4096), (3000, 5592)] {
+            let crop = [0, 0, width, limit - 2];
+            assert!(supported_size(width, limit));
+            assert!(size_notice(width, limit - 1).is_none());
+            assert!(size_notice(width, limit).is_some());
+            assert!(frame_status(Progress::Added(1), crop, limit - 1) == Status::Appended);
+            assert!(frame_status(Progress::Added(1), crop, limit) == Status::Limit);
+        }
+    }
 
     #[test]
     fn sampling_slows_on_idle_and_stops_at_capacity_until_finish() {

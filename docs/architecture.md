@@ -166,7 +166,7 @@ macOS 真实截图优先使用 [IOSurface](../src/platform/macos/surface.rs)，�
 | 要改的地方 | 先读 | 如何验证 |
 |---|---|---|
 | 框选、标注、撤销、PNG 读写与历史 | [核心库](../crates/snaprust-core/src/lib.rs) | `cargo test --locked -p snaprust-core` |
-| 长图拼接与控制 | [像素用例](../crates/snaprust-core/src/scroll/tests.rs)、[控制条测试](../tests/scroll_capture.m) | `cargo test --locked -p snaprust-core scroll::`，macOS 另运行 `./tests/scroll_capture.sh`，两端按授权范围实测滚动 |
+| 长图拼接与控制 | [像素用例](../crates/snaprust-core/src/scroll/tests.rs)、[macOS 控制条](../tests/scroll_capture.m)、[Windows 实机回归](../scripts/windows/test-scroll.ps1) | `cargo test --locked -p snaprust-core scroll::`，macOS 另运行 `./tests/scroll_capture.sh`，Windows 获准采集测试文档后运行 `.\scripts\windows\test-scroll.ps1 -Full` |
 | 编辑器与平台能力 | [editor.rs](../src/ui/editor.rs)、[platform.rs](../src/platform.rs) | `cargo test --locked -p snaprust`，再验证对应平台的窗口与按键 |
 | macOS 浮动条、标注、识别和回调 | [launcher.rs](../src/ui/home/launcher.rs)、[Vision.m](../native/macos/Vision.m) | [check.sh](../scripts/check.sh) 的 `--visual` 模式 |
 | macOS 贴图与快捷键 | [PinController.m](../native/macos/desktop/PinController.m) | `./tests/pin_escape.sh`、`./tests/shortcuts.sh`，再手动检查跨应用焦点 |

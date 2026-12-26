@@ -1,6 +1,7 @@
 //! One synchronous read on the capture worker, after selection is confirmed.
 //! Only the selected rectangle is copied. No native handles cross threads.
 use crate::frame::FrozenFrame;
+use image::RgbaImage;
 use std::{ffi::c_void, ptr};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection,
@@ -13,6 +14,24 @@ const TOO_LARGE: &str = "截图区域过大或内存不足，请缩小选区后�
 
 /// Coordinates on the virtual desktop are signed physical pixels.
 pub(crate) fn read(origin: [i32; 2], size: [u32; 2]) -> Result<FrozenFrame, &'static str> {
+    let pixels = read_bgra(origin, size)?;
+    FrozenFrame::from_bgra(size[0], size[1], pixels).ok_or(FAILED)
+}
+
+/// Scroll samples go straight to the stitcher. Reuse the DIB copy instead of
+/// creating a GPUI texture and then allocating a second image for its pixels.
+pub(super) fn read_scroll(origin: [i32; 2], size: [u32; 2]) -> Result<RgbaImage, &'static str> {
+    into_rgba(size, read_bgra(origin, size)?)
+}
+
+fn into_rgba([width, height]: [u32; 2], mut pixels: Vec<u8>) -> Result<RgbaImage, &'static str> {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    RgbaImage::from_raw(width, height, pixels).ok_or(FAILED)
+}
+
+fn read_bgra(origin: [i32; 2], size: [u32; 2]) -> Result<Vec<u8>, &'static str> {
     let area = Area::new(origin, size)?;
     // SAFETY: GetDC(NULL) borrows the screen DC for this worker only.
     let dc = unsafe { GetDC(ptr::null_mut()) };
@@ -57,7 +76,7 @@ impl Area {
         })
     }
 
-    fn copy_from(&self, source: HDC) -> Result<FrozenFrame, &'static str> {
+    fn copy_from(&self, source: HDC) -> Result<Vec<u8>, &'static str> {
         let [x, y] = self.origin;
         let dib = Dib::new(self, source)?;
         // SAFETY: Both DCs are local to this worker. The top-down DIB covers
@@ -96,7 +115,7 @@ impl Area {
             }
             pixels.set_len(len);
         }
-        FrozenFrame::from_bgra(self.width as u32, self.height as u32, pixels).ok_or(FAILED)
+        Ok(pixels)
     }
 }
 
@@ -200,13 +219,18 @@ mod tests {
             ptr::copy_nonoverlapping(bytes.as_ptr(), src.bits.cast::<u8>(), bytes.len());
             assert_ne!(SetWindowOrgEx(src.dc, -1920, -1080, ptr::null_mut()), 0);
         }
-        let frame = Area::new([-1919, -1079], [3, 2])
+        let pixels = Area::new([-1919, -1079], [3, 2])
             .unwrap()
             .copy_from(src.dc)
             .unwrap();
         drop(src);
+        let frame = FrozenFrame::from_bgra(3, 2, pixels.clone()).unwrap();
         assert_eq!(frame.bounds(), [0, 0, 3, 2]);
         assert_eq!(frame.get_pixel(0, 0).0, [200, 17, 6, 255]);
         assert_eq!(frame.get_pixel(2, 1).0, [200, 17, 13, 255]);
+        let buffer = pixels.as_ptr();
+        let sample = into_rgba([3, 2], pixels).unwrap();
+        assert_eq!(sample.as_ptr(), buffer);
+        assert_eq!(sample, frame.pixels().region(frame.bounds()));
     }
 }

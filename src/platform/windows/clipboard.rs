@@ -263,8 +263,17 @@ mod tests {
 
     #[test]
     fn movable_blocks_preserve_both_image_formats_without_using_the_clipboard() {
-        let image = Picture::new(image::RgbaImage::from_fn(641, 257, |x, y| {
-            image::Rgba([x as u8, 39, y as u8, 255])
+        check_image_formats(641, 257);
+    }
+
+    #[test]
+    fn long_capture_keeps_all_rows_in_png_and_dib() {
+        check_image_formats(64, 16_000);
+    }
+
+    fn check_image_formats(width: u32, height: u32) {
+        let image = Picture::new(image::RgbaImage::from_fn(width, height, |x, y| {
+            image::Rgba([x as u8, (y >> 8) as u8, y as u8, 255])
         }));
         let source = image.clone();
         let Export::Clipboard(prepared) =

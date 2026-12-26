@@ -107,7 +107,7 @@ pub(crate) fn begin(
             DestroyWindow(bar.hwnd);
             return false;
         }
-        if PostMessageW(bar.hwnd, OPEN, 0, 0) == 0 {
+        if PostMessageW(bar.hwnd, OPEN, token as usize, 0) == 0 {
             RemovePropW(editor, OWNER);
             DestroyWindow(bar.hwnd);
             return false;
@@ -145,7 +145,7 @@ pub(crate) fn end(token: u64) {
         // SAFETY: Restoration can change GPUI focus. Queue it on the toolbar
         // itself; WM_NCDESTROY also restores on unexpected window teardown.
         unsafe {
-            if PostMessageW(session.bar.hwnd, RESTORE, 0, 0) == 0 {
+            if PostMessageW(session.bar.hwnd, RESTORE, token as usize, 0) == 0 {
                 DestroyWindow(session.bar.hwnd);
             }
         }
@@ -215,22 +215,26 @@ impl Session {
 
     fn action(&self, finish: bool) {
         if !self.closing.get() && !self.submitted.replace(true) {
-            self.bar.lock();
-            scroll::action(self.token, finish);
-            if !finish {
-                self.worker.cancel();
+            if finish {
+                scroll::action(self.token, true);
+            } else {
+                self.cancel();
             }
+            self.bar.lock();
+        }
+    }
+
+    // An interruption can revoke a submitted Finish. A normal end or an
+    // earlier Cancel has already stopped the worker and needs no new signal.
+    fn cancel(&self) {
+        if self.worker.cancel() {
+            scroll::action(self.token, false);
         }
     }
 
     fn destroyed(&self) {
         ACTIVE.set(None);
-        // If teardown interrupts even a submitted Finish, cancellation has
-        // priority over any in-flight frame or subsequent capture failure.
-        if !self.closing.get() {
-            scroll::action(self.token, false);
-        }
-        self.worker.cancel();
+        self.cancel();
         // SAFETY: WM_NCDESTROY runs on the owner thread. Only restore a
         // surviving editor that still belongs to this operation.
         unsafe {
@@ -253,8 +257,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             return DefWindowProcW(hwnd, msg, wp, lp);
         };
         match msg {
-            OPEN => session.open(),
-            RESTORE => {
+            // A recycled handle must not receive a previous session's
+            // deferred show or destroy request.
+            OPEN if wp == session.token as usize && !session.ready.get() => session.open(),
+            RESTORE if wp == session.token as usize && session.closing.get() => {
                 DestroyWindow(hwnd);
             }
             WM_NCDESTROY => {
@@ -263,7 +269,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             WM_CLOSE => session.action(false),
             WM_DISPLAYCHANGE | WM_DPICHANGED => {
-                DestroyWindow(hwnd);
+                // A synchronous system notification can arrive mid-GPUI
+                // update. Revoke capture now, but restore focus via RESTORE.
+                session.cancel();
+                end(session.token);
             }
             WM_COMMAND if wp >> 16 == BN_CLICKED as usize => match wp as i32 {
                 IDOK => session.action(true),

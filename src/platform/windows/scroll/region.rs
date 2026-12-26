@@ -8,15 +8,9 @@ use crate::{
     },
     selection,
 };
+use async_channel::{Receiver, Sender};
 use image::RgbaImage;
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, SyncSender},
-    },
-    thread,
-};
+use std::thread;
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 
 #[derive(Clone, Copy)]
@@ -54,8 +48,8 @@ impl Region {
         })
     }
 
-    fn read(self, cancelled: &AtomicBool) -> Option<RgbaImage> {
-        let valid = || !cancelled.load(Ordering::Acquire) && self.monitor.current();
+    fn read(self, requests: &Receiver<()>) -> Option<RgbaImage> {
+        let valid = || !requests.is_closed() && self.monitor.current();
         // SAFETY: DWM waits for the hidden editor and any pending desktop
         // changes to be composited. This worker does not own a window.
         if !valid() || unsafe { DwmFlush() } < 0 || !valid() {
@@ -64,55 +58,44 @@ impl Region {
         #[cfg(test)]
         super::super::check_live_document(self.monitor).ok()?;
         let [_, _, width, height] = self.crop;
-        let frame = pixels::read(self.origin, [width, height]).ok()?;
+        let rgba = pixels::read_scroll(self.origin, [width, height]).ok()?;
         #[cfg(test)]
         super::super::check_live_document(self.monitor).ok()?;
-        if cancelled.load(Ordering::Acquire) {
-            return None;
-        }
-        let rgba = frame.pixels().region(frame.bounds());
         valid().then_some(rgba)
     }
 }
 
 pub(super) struct Worker {
-    requests: SyncSender<()>,
-    cancelled: Arc<AtomicBool>,
+    requests: Sender<()>,
 }
 
 impl Worker {
     pub fn start(token: u64, region: Region) -> Option<Self> {
-        let (requests, receiver) = mpsc::sync_channel(1);
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let stop = cancelled.clone();
+        let (requests, receiver) = async_channel::bounded(1);
         thread::Builder::new()
             .name("snaprust-scroll".into())
             .spawn(move || {
-                while receiver.recv().is_ok() {
-                    let frame = region.read(&stop);
+                while receiver.recv_blocking().is_ok() {
+                    let frame = region.read(&receiver);
+                    if receiver.is_closed() {
+                        break;
+                    }
                     scroll::frame(token, frame);
                 }
             })
             .ok()?;
-        Some(Self {
-            requests,
-            cancelled,
-        })
+        Some(Self { requests })
     }
 
     pub fn request(&self) -> bool {
         self.requests.try_send(()).is_ok()
     }
 
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
-    }
-}
-
-impl Drop for Worker {
-    fn drop(&mut self) {
-        self.cancel();
-        // Dropping the only sender wakes the worker without blocking the UI.
+    // Revoke an in-flight read and wake an idle worker immediately, even if
+    // native window teardown or the editor task is waiting on the UI queue.
+    // Only the first caller owns the cancellation notification.
+    pub fn cancel(&self) -> bool {
+        self.requests.close()
     }
 }
 
@@ -136,5 +119,25 @@ mod tests {
         assert!(Region::new(Monitor { dpi: 144, ..SCREEN }, crop, points).is_none());
         assert!(Region::new(SCREEN, [81, 600, 123, 841], points).is_none());
         assert!(Region::new(SCREEN, crop, [f64::NAN; 4]).is_none());
+    }
+
+    #[test]
+    fn cancellation_closes_the_queue_before_window_teardown() {
+        for pending in [false, true] {
+            let (requests, rx) = async_channel::bounded(1);
+            let worker = Worker { requests };
+            if pending {
+                assert!(worker.request());
+                assert!(!worker.request());
+            }
+            assert!(worker.cancel());
+            assert!(rx.is_closed());
+            assert!(!worker.cancel());
+            if pending {
+                assert!(rx.try_recv().is_ok());
+            }
+            assert!(!worker.request());
+            assert_eq!(rx.try_recv(), Err(async_channel::TryRecvError::Closed));
+        }
     }
 }
