@@ -4,16 +4,21 @@
 mod history;
 mod launcher;
 
-use crate::{capture::Picture, platform};
+use crate::{
+    capture::Picture,
+    platform,
+    ui::toolbar::{Edit, Order},
+};
 use gpui::{
     App, Bounds, Context, FocusHandle, TitlebarOptions, Window, WindowBackgroundAppearance,
     WindowBounds, WindowOptions, prelude::*, px, size,
 };
-pub(crate) use launcher::shortcut_icon;
 pub use launcher::{HEIGHT, WIDTH};
+pub(crate) use launcher::{order as launcher_order, shortcut_icon, toolbar_items};
 
 pub struct Home {
     focus: FocusHandle,
+    toolbar_order: Order,
     /// None is the launcher. An empty list still opens the history window.
     history: Option<Vec<history::Entry>>,
 }
@@ -56,21 +61,32 @@ pub fn open(cx: &mut App, images: Option<Vec<Picture>>) {
     }
     let options = window_options(cx, history.is_some());
     cx.open_window(options, move |window, cx| {
+        let toolbar_order = launcher::order();
         if history.is_none() {
-            launcher::register_tips(window, platform::capture_shortcut());
+            launcher::register_tips(window, platform::capture_shortcut(), &toolbar_order);
             platform::show_launcher(window);
         }
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        cx.new(|_| Home { focus, history })
+        cx.new(|_| Home {
+            focus,
+            history,
+            toolbar_order,
+        })
     })
     .detach_and_log_err(cx);
 }
 
 impl Home {
+    pub(crate) fn reload_toolbar(&mut self) {
+        if self.history.is_none() {
+            self.toolbar_order.reload();
+        }
+    }
+
     pub fn refresh_shortcuts(&self, window: &Window) {
         if self.history.is_none() {
-            launcher::register_tips(window, platform::capture_shortcut());
+            launcher::register_tips(window, platform::capture_shortcut(), &self.toolbar_order);
         }
     }
 
@@ -82,10 +98,12 @@ impl Home {
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        launcher::register_tips(window, shortcut);
+        let toolbar_order = launcher::order();
+        launcher::register_tips(window, shortcut, &toolbar_order);
         Self {
             focus,
             history: None,
+            toolbar_order,
         }
     }
 }
@@ -94,17 +112,22 @@ impl Render for Home {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match &self.history {
             Some(entries) => self.history_page(entries, cx),
-            None => launcher::render(),
+            None => launcher::render(&self.toolbar_order, cx),
         };
-        content
-            .track_focus(&self.focus)
-            .on_key_down(|event, window, _| {
+        content.track_focus(&self.focus).on_key_down(cx.listener(
+            |this, event: &gpui::KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
-                if (key.key == "escape" && !event.is_held)
-                    || (platform::keys::primary_pressed(key.modifiers) && key.key == "w")
-                {
+                if platform::keys::primary_pressed(key.modifiers) && key.key == "w" {
+                    window.remove_window();
+                } else if this.toolbar_order.editing() {
+                    cx.stop_propagation();
+                    if let Some(edit) = Edit::from_key(event) {
+                        this.arrange(edit, window, cx);
+                    }
+                } else if key.key == "escape" && !event.is_held {
                     window.remove_window();
                 }
-            })
+            },
+        ))
     }
 }

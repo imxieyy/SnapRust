@@ -110,6 +110,23 @@ const char *sr_editor_key_binding(int index);
 const char *sr_editor_key_default(int index);
 const char *sr_editor_key_set(int index, const char *chord);
 void sr_editor_key_reset(void);
+// Main thread only. Read one complete order snapshot per list rebuild.
+// AppKit copies each borrowed title or error before the next Rust call.
+// A negative shortcut means the tool has no editable binding.
+typedef struct {
+    const char *title;
+    int32_t shortcut;
+} SRToolbarItem;
+typedef enum : int32_t {
+    SRToolbarFirst = 0, SRToolbarUp, SRToolbarDown, SRToolbarLast, SRToolbarReset
+} SRToolbarMove;
+typedef struct {
+    const char *error;
+    int32_t row;
+} SRToolbarResult;
+int32_t sr_toolbar_load(bool launcher);
+SRToolbarItem sr_toolbar_item(int32_t row);
+SRToolbarResult sr_toolbar_move(bool launcher, int32_t row, SRToolbarMove move);
 void sr_show_launcher(void *view);
 void sr_launcher_tips(void *view, const float (*spans)[2], const char *const *labels, size_t count);
 // On the capture worker, create returns an owned, read-locked surface.
@@ -125,9 +142,11 @@ void sr_dialog(void *view, uint64_t token, int kind, const char *value);
 void sr_show_ocr(uint64_t token, uint32_t display, const char *text);
 void sr_prepare_inline_text(void *view);
 // Origin and space to the bottom right of the crop in top-left view points.
+// Initial text is copied on the main thread before deferred field creation.
 // A matching sr_dialog_done returns the annotation or NULL on cancellation.
 void sr_begin_inline_text(void *view, uint64_t token, double x, double y,
-                          double width, double height, double fontSize, uint32_t rgb);
+                          double width, double height, double fontSize, uint32_t rgb,
+                          const char *initial);
 void sr_commit_inline_text(void *view, uint64_t token);
 
 // Clipboard version protects a newer copy from an older, slow PNG encoder.

@@ -99,7 +99,7 @@ static const SRMenuCommand commandForKey[] = {
                         visibility:_visibility history:viewHistory];
     SRAddMenuItem(history, @"记录截图历史（仅本次运行）", nil, self, @selector(command:)).tag = SRMenuToggleHistory;
     SRAddMenuItem(history, @"清空历史", @"trash", self, @selector(command:)).tag = SRMenuClearHistory;
-    SRAddMenuItem(menu, @"快捷键设置…", @"keyboard", self, @selector(showSettings:));
+    SRAddMenuItem(menu, @"设置…", @"gearshape", self, @selector(showSettings:));
     SRAddMenuItem(menu, @"打开 SnapRust", @"macwindow", self, @selector(command:)).tag = SRMenuHome;
     [menu addItem:NSMenuItem.separatorItem];
     SRAddMenuItem(menu, @"退出 SnapRust", @"power", self, @selector(command:)).tag = SRMenuQuit;
@@ -178,7 +178,7 @@ static const SRMenuCommand commandForKey[] = {
     SRAddMenuItem(menu, @"示例练习", @"photo", self, @selector(command:)).tag = SRMenuPractice;
 
     [menu addItem:NSMenuItem.separatorItem];
-    SRAddMenuItem(menu, @"快捷键设置…", @"keyboard", self, @selector(showSettings:));
+    SRAddMenuItem(menu, @"设置…", @"gearshape", self, @selector(showSettings:));
     NSString *preferred = [_shortcuts bindingAtIndex:SRCaptureKey];
     SRShortcutStatus status = [_shortcuts statusAtIndex:SRCaptureKey];
     if (status == SRShortcutShared) {

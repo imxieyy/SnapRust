@@ -3,16 +3,18 @@
 mod globals;
 use super::{Global, hotkeys, tray};
 use crate::{
-    platform::{Preferences, keys},
+    platform::{
+        Preferences, keys,
+        preferences::{self, directory},
+    },
     ui::editor::bindings,
 };
 pub(super) use globals::{GLOBAL_COUNT, chords, fill_recommended, global};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
-    fs,
-    io::{Read, Write},
-    path::{Path, PathBuf},
+    fmt::Write,
+    path::Path,
 };
 
 pub(super) const SERVICE: Preferences = Preferences {
@@ -27,24 +29,8 @@ thread_local! {
     static VALUES: RefCell<Map> = RefCell::new(directory().as_deref().and_then(load).unwrap_or_default());
 }
 
-fn directory() -> Option<PathBuf> {
-    if cfg!(test) {
-        return None;
-    }
-    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-    dir.is_absolute().then(|| dir.join("SnapRust"))
-}
-
 fn load(dir: &Path) -> Option<Map> {
-    let mut text = String::new();
-    fs::File::open(dir.join("shortcuts.txt"))
-        .ok()?
-        .take(CONFIG_LIMIT + 1)
-        .read_to_string(&mut text)
-        .ok()?;
-    if text.len() as u64 > CONFIG_LIMIT {
-        return None;
-    }
+    let text = preferences::read(&dir.join("shortcuts.txt"), CONFIG_LIMIT)?;
     let mut values = text
         .lines()
         .filter_map(|line| {
@@ -143,6 +129,20 @@ pub(crate) fn reload(snapshot: &str) {
     }
 }
 
+// A standalone PNG editor has no resident session to send it key snapshots.
+// Reading saved preferences here never registers system-wide hotkeys.
+pub(crate) fn refresh_file_shortcuts() -> bool {
+    let Some(values) = directory().as_deref().and_then(load) else {
+        return false;
+    };
+    if VALUES.with_borrow(|old| *old == values) {
+        return false;
+    }
+    VALUES.set(values);
+    bindings::reload();
+    true
+}
+
 pub(crate) fn available(slot: usize) -> bool {
     if slot >= GLOBAL_COUNT || current(slot).is_empty() {
         return true;
@@ -172,26 +172,13 @@ fn persist() -> std::io::Result<()> {
 }
 
 fn save(dir: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("shortcuts-{}.tmp", std::process::id()));
-    let mut file = fs::File::create_new(&tmp)?;
-    let result = (|| {
-        VALUES.with_borrow(|v| {
-            v.iter()
-                .try_for_each(|(id, key)| writeln!(file, "{id}={key}"))
-        })?;
-        // Preserve an older readable file if extra, unknown preferences
-        // would push the replacement past the loader's size limit.
-        if file.metadata()?.len() > CONFIG_LIMIT {
-            return Err(std::io::ErrorKind::InvalidData.into());
+    let mut text = String::new();
+    VALUES.with_borrow(|values| {
+        for (id, key) in values {
+            writeln!(text, "{id}={key}").expect("writing to a String cannot fail");
         }
-        drop(file);
-        fs::rename(&tmp, dir.join("shortcuts.txt"))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    result
+    });
+    preferences::replace(&dir.join("shortcuts.txt"), &text, CONFIG_LIMIT)
 }
 
 pub(crate) fn title(slot: usize) -> &'static str {
@@ -299,6 +286,7 @@ pub(crate) fn reset_group(global: bool) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, VK_F1};
 
     #[test]

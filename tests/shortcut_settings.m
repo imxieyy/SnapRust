@@ -1,5 +1,5 @@
-// Exercise the production settings window without showing it. Only the two
-// binding stores and the key-window flag are replaced for this process.
+// Exercise the production settings window without showing it. The binding
+// and toolbar stores and the key-window flag are replaced for this process.
 #import "../native/macos/SnapRust.h"
 #import "../native/macos/desktop/KeyChord.h"
 #import "../native/macos/desktop/ShortcutSettings.h"
@@ -11,6 +11,7 @@
 - (void)buildWindow;
 - (void)switchGroup:(id)sender;
 - (void)startRecording:(NSButton *)button;
+- (void)moveToolbarItem:(NSSegmentedControl *)control;
 - (void)resetGroup:(id)sender;
 - (void)applySuggestions:(id)sender;
 - (void)useSuggestion:(NSButton *)button;
@@ -27,6 +28,42 @@
 static NSArray<NSString *> *editorDefaults;
 static NSMutableArray<NSString *> *editor;
 static NSUInteger changes;
+static NSMutableArray<NSNumber *> *selectionOrder, *launcherOrder, *toolbarRows;
+static BOOL failMove;
+
+static NSMutableArray<NSNumber *> *defaultOrder(bool launcher) {
+    return launcher ? [@[@0, @5, @(-1)] mutableCopy] : [@[@12, @1, @(-1)] mutableCopy];
+}
+
+int32_t sr_toolbar_load(bool launcher) {
+    toolbarRows = launcher ? launcherOrder : selectionOrder;
+    return (int32_t)toolbarRows.count;
+}
+
+SRToolbarItem sr_toolbar_item(int32_t row) {
+    int32_t index = toolbarRows[row].intValue;
+    return (SRToolbarItem){index < 0 ? "固定操作" : "测试工具", index};
+}
+
+SRToolbarResult sr_toolbar_move(bool launcher, int32_t row, SRToolbarMove move) {
+    NSMutableArray<NSNumber *> *order = launcher ? launcherOrder : selectionOrder;
+    if (failMove) return (SRToolbarResult){"无法保存，请重试。", row};
+    int32_t to = row;
+    switch (move) {
+        case SRToolbarFirst: to = 0; break;
+        case SRToolbarUp: --to; break;
+        case SRToolbarDown: ++to; break;
+        case SRToolbarLast: to = (int32_t)order.count - 1; break;
+        case SRToolbarReset:
+            [order setArray:defaultOrder(launcher)];
+            return (SRToolbarResult){NULL, 0};
+    }
+    assert(to >= 0 && (NSUInteger)to < order.count);
+    NSNumber *command = order[row];
+    [order removeObjectAtIndex:row];
+    [order insertObject:command atIndex:to];
+    return (SRToolbarResult){NULL, to};
+}
 
 void sr_command(int command) {
     assert(command == SRMenuBindingsChanged);
@@ -121,7 +158,7 @@ static NSEvent *key(unsigned short code, NSEventModifierFlags flags, BOOL repeat
 }
 
 static void testGlobalRecording(void) {
-    selectGroup(0);
+    selectGroup(1);
     assert([button(SRCaptureKey).title isEqual:@"⌃1"]);
     [panel startRecording:button(SROCRKey)];
     [panel recordRegisteredChord:@"ctrl-1"]; // Carbon forwarded an occupied key.
@@ -150,7 +187,7 @@ static void testGlobalRecording(void) {
 }
 
 static void testEditorRecording(void) {
-    selectGroup(1);
+    selectGroup(2);
     NSEvent *qwertz = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
         modifierFlags:NSEventModifierFlagCommand timestamp:1 windowNumber:0 context:nil
         characters:@"z" charactersIgnoringModifiers:@"z" isARepeat:NO keyCode:kVK_ANSI_Y];
@@ -186,7 +223,7 @@ static void testResetConflicts(void) {
     assert(changes == 6 && [editor isEqual:editorDefaults]);
 
     [panel startRecording:button(0)];
-    selectGroup(0);
+    selectGroup(1);
     assert(!panel.isRecording);
     global.keys[SRCaptureKey] = @"cmd-j";
     editor[0] = @"ctrl-1";
@@ -198,7 +235,7 @@ static void testResetConflicts(void) {
 }
 
 static void testSuggestionsAndIndividualReset(void) {
-    selectGroup(0);
+    selectGroup(1);
     assert(NSMinY(button(SRFullKey).frame) < NSMinY(button(SRClipboardKey).frame));
     NSUInteger before = changes;
     global.keys[SROCRKey] = @"ctrl-8";
@@ -220,13 +257,13 @@ static void testSuggestionsAndIndividualReset(void) {
     [control(SRCaptureKey, @selector(restoreBinding:)) performClick:nil];
     assert([global.keys[SRCaptureKey] isEqual:@"ctrl-1"]);
     assert([global.keys[SROCRKey] isEqual:@"ctrl-8"]);
-    selectGroup(1);
+    selectGroup(2);
     assert(NSMinY(button(12).frame) < NSMinY(button(0).frame));
     [control(1, @selector(restoreBinding:)) performClick:nil];
     assert([editor[1] isEqual:@"r"]);
     [panel startRecording:button(10)];
     NSUInteger unchanged = changes;
-    selectGroup(2);
+    selectGroup(3);
     assert(!panel.isRecording && [[panel valueForKey:@"reset"] isHidden]);
     assert([[panel valueForKey:@"suggest"] isHidden]);
     [panel applySuggestions:nil];
@@ -235,22 +272,90 @@ static void testSuggestionsAndIndividualReset(void) {
     assert(unchanged == changes);
 }
 
+static NSSegmentedControl *moveControl(NSInteger row) {
+    NSScrollView *scroll = [panel valueForKey:@"scroll"];
+    for (NSView *view in [scroll.documentView subviews]) {
+        if ([view isKindOfClass:NSSegmentedControl.class] && view.tag == row) return (NSSegmentedControl *)view;
+    }
+    abort();
+}
+
+static void moveItem(NSInteger row, SRToolbarMove move) {
+    NSSegmentedControl *control = moveControl(row);
+    assert([control isEnabledForSegment:move]);
+    control.selectedSegment = move;
+    [panel moveToolbarItem:control];
+}
+
+static void testToolbarSettings(void) {
+    NSUInteger before = changes;
+    selectGroup(0);
+    NSSegmentedControl *kind = [panel valueForKey:@"toolbarKind"];
+    assert(!kind.hidden && kind.selectedSegment == 0);
+    assert(![moveControl(0) isEnabledForSegment:SRToolbarFirst]);
+    assert(![moveControl(0) isEnabledForSegment:SRToolbarUp]);
+    assert(![moveControl(2) isEnabledForSegment:SRToolbarDown]);
+    assert(![moveControl(2) isEnabledForSegment:SRToolbarLast]);
+    assert([button(12).title isEqual:@"P"]);
+    [panel startRecording:button(1)];
+    moveItem(0, SRToolbarDown);
+    assert(!panel.isRecording && changes == before + 1);
+    assert(NSMinY(button(12).frame) > NSMinY(button(1).frame));
+    moveItem(1, SRToolbarUp);
+    moveItem(0, SRToolbarLast);
+    assert([selectionOrder.lastObject isEqual:@12]);
+    // Reordered rows must still edit the original stable command ID.
+    [panel startRecording:button(12)];
+    [panel recordRegisteredChord:@"ctrl-1"];
+    assert(panel.isRecording && changes == before + 3 && [editor[12] isEqual:@"p"]);
+    [window sendEvent:key(kVK_ANSI_K, 0, NO)];
+    assert([editor[12] isEqual:@"k"] && [button(12).title isEqual:@"K"]);
+    moveItem(2, SRToolbarFirst);
+    assert(changes == before + 5 && [selectionOrder.firstObject isEqual:@12]);
+    failMove = YES;
+    moveItem(0, SRToolbarLast);
+    failMove = NO;
+    assert(changes == before + 5 && [selectionOrder.firstObject isEqual:@12]);
+    assert([[[panel valueForKey:@"status"] stringValue] containsString:@"无法保存"]);
+
+    moveItem(2, SRToolbarUp);
+    NSArray *selection = [selectionOrder copy];
+    assert(![selection isEqual:defaultOrder(false)]);
+    [panel startRecording:button(12)];
+    kind.selectedSegment = 1;
+    [panel switchGroup:kind];
+    assert(!panel.isRecording && [button(0).title isEqual:@"⌃1"]);
+    moveItem(1, SRToolbarFirst);
+    [panel startRecording:button(SRPinKey)];
+    [panel recordRegisteredChord:@"ctrl-9"];
+    assert([global.keys[SRPinKey] isEqual:@"ctrl-9"] && [editor[12] isEqual:@"k"]);
+    [panel resetGroup:nil];
+    assert([launcherOrder isEqual:defaultOrder(true)] && [selectionOrder isEqual:selection]);
+    assert([global.keys[SRPinKey] isEqual:@"ctrl-9"]);
+    assert(changes == before + 9);
+}
+
 int main(void) {
     @autoreleasepool {
         [[NSApplication sharedApplication] setActivationPolicy:NSApplicationActivationPolicyProhibited];
         editorDefaults = @[@"v", @"r", @"e", @"a", @"b", @"t", @"m", @"x", @"o", @"q", @"l",
                            @"i", @"p", @"cmd-s", @"cmd-c", @"cmd-z", @"shift-cmd-z"];
         sr_editor_key_reset();
+        selectionOrder = defaultOrder(false);
+        launcherOrder = defaultOrder(true);
         global = [MemoryShortcuts new];
         panel = [[SRShortcutSettings alloc] initWithShortcuts:(SRShortcuts *)global];
         [panel buildWindow];
         window = [panel valueForKey:@"window"];
+        assert([window.title isEqual:@"设置"]);
+        assert([[panel valueForKey:@"groups"] selectedSegment] == 0);
         assert(!window.visible);
         testGlobalRecording();
         testEditorRecording();
         testResetConflicts();
         testSuggestionsAndIndividualReset();
+        testToolbarSettings();
         assert(!window.visible);
-        puts("PASS: hidden settings, recording, grouping, recommendation buttons, conflicts, resets and reference tab");
+        puts("PASS: hidden settings, recording, toolbar ordering, grouping, suggestions, conflicts, resets and reference tab");
     }
 }

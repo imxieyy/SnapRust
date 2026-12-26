@@ -12,7 +12,7 @@ mod screen;
 pub(crate) mod scroll;
 pub(crate) mod session;
 mod settings;
-pub(crate) use settings::reload;
+pub(crate) use settings::{refresh_file_shortcuts, reload};
 mod text;
 #[cfg(test)]
 pub(crate) use text::commit_test_line;

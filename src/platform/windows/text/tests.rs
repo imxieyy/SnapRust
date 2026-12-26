@@ -11,6 +11,16 @@ fn receive(session: SessionId, reply: EditorReply) {
     ANSWERS.with_borrow_mut(|v| v.push((session, reply)));
 }
 
+#[test]
+fn reopens_unicode_text_with_native_line_breaks() {
+    assert!(edit_text("").is_empty());
+    let text = edit_text("首行\n\n第二行 😊\n");
+    assert_eq!(
+        String::from_utf16(&text).unwrap(),
+        "首行\r\n\r\n第二行 😊\r\n\0"
+    );
+}
+
 fn pump(ms: u64) {
     let end = Instant::now() + Duration::from_millis(ms);
     // SAFETY: Only this dedicated test thread's queue is processed.
@@ -53,12 +63,16 @@ impl Host {
         }
     }
     fn field(&self, session: SessionId) -> Rc<Field> {
+        self.field_with_text(session, "")
+    }
+    fn field_with_text(&self, session: SessionId, initial: &str) -> Rc<Field> {
         assert!(install(
             self.0,
             session,
             [18., 20., 300., 100.],
             24.,
             0xe53935,
+            initial,
             receive
         ));
         pump(120);
@@ -96,11 +110,12 @@ fn native_edit() {
         assert!(!input.key(VK_C, false, true));
         SendMessageW(edit, WM_KEYDOWN, VK_RETURN.into(), 1);
         pump(60);
-        let field = host.field(32);
+        let field = host.field_with_text(32, "已存在的文字");
         SendMessageW(field.edit.get(), WM_KEYDOWN, VK_ESCAPE.into(), 1);
         pump(60);
-        let field = host.field(33);
-        SetWindowTextW(field.edit.get(), w!("完成后保存"));
+        let field = host.field_with_text(33, "第一行 😊\n完成后");
+        assert_eq!(field.content(), "第一行 😊\r\n完成后");
+        SendMessageW(field.edit.get(), EM_REPLACESEL, 1, w!("保存") as LPARAM);
         assert!(field.key(VK_S, false, true));
         field.request(Outcome::Commit);
         pump(60);
@@ -118,7 +133,9 @@ fn native_edit() {
         &answers[1],
         (32, EditorReply::Dialog(DialogResult::Cancelled))
     ));
-    assert!(matches!(&answers[2],(33,EditorReply::SaveAnnotation(t)) if t=="完成后保存"));
+    assert!(
+        matches!(&answers[2],(33,EditorReply::SaveAnnotation(t)) if t=="第一行 😊\r\n完成后保存")
+    );
     assert!(
         matches!(&answers[3],(34,EditorReply::Dialog(DialogResult::Annotation(t))) if t=="焦点")
     );

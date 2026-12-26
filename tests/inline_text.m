@@ -67,17 +67,20 @@ static void testTextToolFocus(EditorView *editor, CapturePanel *panel) {
     assert(app.activations == before + 1);
 }
 
-static NSTextView *begin(NSView *editor, uint64_t token) {
+static NSTextView *begin(NSView *editor, uint64_t token, NSString *initial) {
     expectedToken = token;
     replies = 0;
     result = nil;
-    sr_begin_inline_text((__bridge void *)editor, token, 63, 47, 220, 100, 22, 0xff5147);
+    sr_begin_inline_text((__bridge void *)editor, token, 63, 47, 220, 100, 22, 0xff5147,
+                         initial.UTF8String);
     drain();
     NSWindow *window = editor.window;
     assert(!window.visible && !window.attachedSheet && !replies);
     NSTextView *field = (NSTextView *)window.firstResponder;
     assert([field isKindOfClass:NSTextView.class] && field.window == window);
     assert(field.editable && !field.richText && field.font.pointSize == 22);
+    assert([field.string isEqual:initial]);
+    assert(NSEqualRanges(field.selectedRange, NSMakeRange(initial.length, 0)));
 
     // The insertion point, rather than any border or inset, follows the click.
     NSPoint anchor = field.textContainerOrigin;
@@ -104,7 +107,7 @@ static void checkFinished(NSView *editor, NSTextView *field, NSString *text) {
 }
 
 static void testTyping(NSView *editor) {
-    NSTextView *field = begin(editor, 41);
+    NSTextView *field = begin(editor, 41, @"");
     CGFloat firstHeight = NSHeight(field.enclosingScrollView.frame);
     NSRange insertion = NSMakeRange(NSNotFound, 0);
     [field insertText:@"SnapRust " replacementRange:insertion];
@@ -122,14 +125,21 @@ static void testTyping(NSView *editor) {
 }
 
 static void testCancellation(NSView *editor) {
-    NSTextView *field = begin(editor, 42);
+    NSTextView *field = begin(editor, 42, @"已存在的文字");
     [field insertText:@"取消这一段" replacementRange:NSMakeRange(NSNotFound, 0)];
     key(field, kVK_Escape, 0);
     checkFinished(editor, field, nil);
 }
 
+static void testReopen(NSView *editor) {
+    NSTextView *field = begin(editor, 44, @"第一行 😊\n第二行");
+    [field insertText:@"追加" replacementRange:NSMakeRange(NSNotFound, 0)];
+    key(field, kVK_Return, 0);
+    checkFinished(editor, field, @"第一行 😊\n第二行追加");
+}
+
 static void testCommit(NSView *editor) {
-    NSTextView *field = begin(editor, 43);
+    NSTextView *field = begin(editor, 43, @"");
     // Overflow scrolls inside the crop without moving the top-left anchor,
     // adding line breaks or dropping the text outside the visible bounds.
     NSString *text = [@"A very long line of text 超过选区的文字\n"
@@ -162,6 +172,7 @@ int main(void) {
         testTextToolFocus(editor, window);
         testTyping(editor);
         testCancellation(editor);
+        testReopen(editor);
         testCommit(editor);
         puts("PASS: text tool activation, placement, marked text, multiline input, Escape, focus and single commit");
     }

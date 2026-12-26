@@ -3,64 +3,48 @@
 
 use super::Action;
 use crate::{
-    events::RecognitionKind,
-    paint::Tool,
-    platform::{self, keys},
+    platform::{self, keys, preferences::enabled as use_preferences},
+    ui::toolbar::selection::{self, Button},
 };
 use gpui::Keystroke;
 use std::cell::RefCell;
 
 struct CommandKey {
     id: &'static str,
-    title: &'static str,
     default: &'static str,
-    action: Action,
+    button: Button,
 }
 
 impl CommandKey {
-    const fn new(
-        id: &'static str,
-        title: &'static str,
-        default: &'static str,
-        action: Action,
-    ) -> Self {
+    const fn new(id: &'static str, default: &'static str, button: Button) -> Self {
         Self {
             id,
-            title,
             default,
-            action,
+            button,
         }
     }
 }
 
+// This is the stable order of the shortcut snapshot, independent of the
+// user's toolbar layout. Reuse the same actions, labels and icons everywhere.
 const COMMANDS: &[CommandKey] = &[
-    CommandKey::new("select", "移动选区", "v", Action::Tool(Tool::Select)),
-    CommandKey::new("rectangle", "矩形", "r", Action::Tool(Tool::Rectangle)),
-    CommandKey::new("ellipse", "椭圆", "e", Action::Tool(Tool::Ellipse)),
-    CommandKey::new("arrow", "箭头", "a", Action::Tool(Tool::Arrow)),
-    CommandKey::new("brush", "画笔", "b", Action::Tool(Tool::Brush)),
-    CommandKey::new("annotate_text", "文字标注", "t", Action::Tool(Tool::Text)),
-    CommandKey::new("mosaic", "马赛克", "m", Action::Tool(Tool::Mosaic)),
-    CommandKey::new("cover", "实色遮盖", "x", Action::Tool(Tool::Cover)),
-    CommandKey::new(
-        "ocr",
-        "OCR 识别文字",
-        "o",
-        Action::Recognize(RecognitionKind::Text),
-    ),
-    CommandKey::new(
-        "qr",
-        "读取二维码",
-        "q",
-        Action::Recognize(RecognitionKind::Qr),
-    ),
-    CommandKey::new("scroll", "长截图", "l", Action::Scroll),
-    CommandKey::new("pick_color", "取色并复制", "i", Action::Pick),
-    CommandKey::new("pin", "贴到桌面", "p", Action::Pin),
-    CommandKey::new("save", "保存 PNG", keys::SAVE, Action::Save),
-    CommandKey::new("copy", "复制图片", keys::COPY, Action::Copy),
-    CommandKey::new("undo", "撤销", keys::UNDO, Action::Undo),
-    CommandKey::new("redo", "重做", keys::REDO, Action::Redo),
+    CommandKey::new("select", "v", selection::SELECT),
+    CommandKey::new("rectangle", "r", selection::RECT),
+    CommandKey::new("ellipse", "e", selection::ELLIPSE),
+    CommandKey::new("arrow", "a", selection::ARROW),
+    CommandKey::new("brush", "b", selection::BRUSH),
+    CommandKey::new("annotate_text", "t", selection::TEXT),
+    CommandKey::new("mosaic", "m", selection::MOSAIC),
+    CommandKey::new("cover", "x", selection::COVER),
+    CommandKey::new("ocr", "o", selection::OCR),
+    CommandKey::new("qr", "q", selection::QR),
+    CommandKey::new("scroll", "l", selection::SCROLL),
+    CommandKey::new("pick_color", "i", selection::PICK),
+    CommandKey::new("pin", "p", selection::PIN),
+    CommandKey::new("save", keys::SAVE, selection::SAVE),
+    CommandKey::new("copy", keys::COPY, selection::COPY),
+    CommandKey::new("undo", keys::UNDO, selection::UNDO),
+    CommandKey::new("redo", keys::REDO, selection::REDO),
 ];
 
 pub(crate) const COUNT: usize = COMMANDS.len();
@@ -77,7 +61,7 @@ pub(crate) fn sections() -> &'static [(&'static str, &'static [usize])] {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn icon(index: usize) -> Option<crate::ui::Icon> {
-    super::view::toolbar::icon_for_action(COMMANDS.get(index)?.action)
+    Some(COMMANDS.get(index)?.button.icon)
 }
 
 #[cfg(windows)]
@@ -86,7 +70,9 @@ pub(crate) fn ids() -> impl Iterator<Item = &'static str> {
 }
 
 pub(crate) fn title(index: usize) -> &'static str {
-    COMMANDS.get(index).map_or("", |command| command.title)
+    COMMANDS
+        .get(index)
+        .map_or("", |command| command.button.label)
 }
 
 pub(crate) fn default_binding(index: usize) -> &'static str {
@@ -158,13 +144,8 @@ impl Bindings {
         self.chords
             .iter()
             .position(|key| !key.is_empty() && key == chord)
-            .map(|i| COMMANDS[i].action)
+            .map(|i| COMMANDS[i].button.action)
     }
-}
-
-fn use_preferences() -> bool {
-    !cfg!(test)
-        && !(cfg!(feature = "visual-test") && std::env::args().any(|arg| arg == "--render-samples"))
 }
 
 thread_local! {
@@ -250,10 +231,14 @@ pub(crate) fn validate(chord: &str) -> Result<(), &'static str> {
     }
 }
 
-pub(super) fn key_label(action: Action) -> Option<String> {
-    let index = COMMANDS
+pub(in crate::ui) fn index(action: Action) -> Option<usize> {
+    COMMANDS
         .iter()
-        .position(|command| command.action == action)?;
+        .position(|command| command.button.action == action)
+}
+
+pub(super) fn key_label(action: Action) -> Option<String> {
+    let index = index(action)?;
     BINDINGS.with_borrow(|bindings| {
         let chord = &bindings.chords[index];
         (!chord.is_empty()).then(|| keys::display(chord))
@@ -288,6 +273,7 @@ pub(super) fn lookup(stroke: &Keystroke) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paint::Tool;
 
     #[test]
     fn definitions_and_defaults_are_unambiguous() {
@@ -297,7 +283,7 @@ mod tests {
             validate(command.default).unwrap();
             for previous in &COMMANDS[..i] {
                 assert_ne!(previous.id, command.id);
-                assert_ne!(previous.action, command.action);
+                assert_ne!(previous.button.action, command.button.action);
                 if !command.default.is_empty() {
                     assert_ne!(previous.default, command.default);
                 }
@@ -438,7 +424,7 @@ mod tests {
 
     #[test]
     fn dispatch_and_labels_share_modifier_order_and_shifted_digits() {
-        let action = COMMANDS[0].action;
+        let action = COMMANDS[0].button.action;
         let (stored, parsed, label) = if cfg!(target_os = "macos") {
             (
                 "ctrl-alt-shift-cmd-f19",

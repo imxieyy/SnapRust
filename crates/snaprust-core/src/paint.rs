@@ -23,7 +23,7 @@ pub enum Tool {
     Cover,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Mark {
     pub tool: Tool,
     pub points: Vec<[f32; 2]>,
@@ -137,6 +137,13 @@ fn brush(points: impl Iterator<Item = [f32; 2]>, [x, y]: [f32; 2], width: f32) -
     }
 }
 
+// Hit testing and painting use the same shaft and head proportions.
+pub(crate) fn arrow_dimensions(length: f32, width: f32) -> [f32; 3] {
+    let head = (width * 4.5).max(8.0).min(length * 0.7);
+    let wing = head * 0.45;
+    [length - head, wing, (width * 0.5).min(wing * 0.6)]
+}
+
 // Construct the shaft and head as a single path to avoid an antialiasing seam.
 fn arrow([x, y]: [f32; 2], [end_x, end_y]: [f32; 2], width: f32) -> Option<Shape> {
     let dx = end_x - x;
@@ -145,10 +152,7 @@ fn arrow([x, y]: [f32; 2], [end_x, end_y]: [f32; 2], width: f32) -> Option<Shape
     if length < f32::EPSILON {
         return None;
     }
-    let head = (width * 4.5).max(8.0).min(length * 0.7);
-    let base = length - head;
-    let wing = head * 0.45;
-    let half = (width * 0.5).min(wing * 0.6);
+    let [base, wing, half] = arrow_dimensions(length, width);
     let mut path = PathBuilder::new();
     path.move_to(end_x, end_y);
     for (along, across) in [

@@ -148,7 +148,11 @@ impl Editor {
                 }
                 .into();
             }
-            DialogResult::Cancelled => self.pending_text = None,
+            DialogResult::Cancelled => {
+                if let Some(draft) = self.pending_text.take() {
+                    self.needs_preview |= draft.target.is_some();
+                }
+            }
         }
     }
 

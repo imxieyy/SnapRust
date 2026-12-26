@@ -24,10 +24,8 @@ fn open(sample: &Picture, m: Monitor, offset: i32) -> Rc<Pin> {
     let mut bounds = view::center(sample, m);
     bounds[0] += offset;
     let start = Instant::now();
-    assert!(create(sample.clone(), bounds));
-    let hwnd = PENDING.get();
+    let hwnd = create_standalone(sample.clone(), bounds).unwrap();
     let pin = lookup(hwnd).unwrap();
-    focus_pending();
     // SAFETY: Dispatch just our deferred focus message on the owner thread.
     unsafe {
         let mut msg = MSG::default();
@@ -52,6 +50,34 @@ fn open(sample: &Picture, m: Monitor, offset: i32) -> Rc<Pin> {
     pin
 }
 
+fn check_stale_requests(sample: &Picture, monitor: Monitor, first: &Pin, second: &Pin) {
+    // A third pin is ready to show, but focus has moved away from the
+    // originating window before its request can run. Use only our own HWNDs.
+    let hwnd = create_standalone(sample.clone(), view::center(sample, monitor)).unwrap();
+    first.focus();
+    // SAFETY: All three pins live on the test thread. Dispatch only the
+    // third pin's queued message, then simulate the editor closing late.
+    unsafe {
+        assert_eq!(GetForegroundWindow(), first.hwnd);
+        let mut msg = MSG::default();
+        assert_ne!(PeekMessageW(&mut msg, hwnd, FOCUS, FOCUS, PM_REMOVE), 0);
+        DispatchMessageW(&msg);
+        assert_eq!(GetForegroundWindow(), first.hwnd);
+        assert_eq!(GetFocus(), first.hwnd);
+        PENDING.set(Some(Handoff {
+            editor: second.hwnd,
+            pin: hwnd,
+        }));
+        focus_pending();
+        assert_eq!(GetForegroundWindow(), first.hwnd);
+        assert_eq!(GetFocus(), first.hwnd);
+        lookup(hwnd).unwrap().close();
+        second.focus();
+        assert_eq!(GetForegroundWindow(), second.hwnd);
+        assert_eq!(GetFocus(), second.hwnd);
+    }
+}
+
 #[test]
 #[ignore = "Shows temporary synthetic pins and checks native focus, drag, scaling and Escape"]
 fn native_pin_lifecycle() {
@@ -63,9 +89,12 @@ fn native_pin_lifecycle() {
         Rgba([x as u8, y as u8, 128, 255])
     }));
     let original = sample.as_ref().clone();
-    for _ in 0..3 {
+    for round in 0..3 {
         let first = open(&sample, monitor, -60);
         let second = open(&sample, monitor, 60);
+        if round == 0 {
+            check_stale_requests(&sample, monitor, &first, &second);
+        }
         let hwnd = first.hwnd;
         let other = second.hwnd;
         // SAFETY: The test thread owns both pins. Send directly to these

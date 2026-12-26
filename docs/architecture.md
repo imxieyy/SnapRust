@@ -64,7 +64,7 @@ GPUI 的 `remove_window` 会安排稍后关闭原生窗口。如果在 Pin 的�
 
 - [文字输入](../src/platform/windows/text.rs) 在编辑器所属线程中创建原生 EDIT，组合期间回车和 Esc 交给输入法。提交后由[字形渲染](../src/platform/windows/text/render.rs)提供标注局部边界和最终像素。
 - [识别工作线程](../src/platform/windows/recognition.rs) 在底图或已合成图片上提取灰度选区。Windows OCR 定位文字时调用本机识别引擎，应用只取单词框。拖选后识别选中的条带，全选和托盘独立 OCR 可进入[结果对话框](../src/platform/windows/dialogs.rs)。二维码在本地解码，链接不会自动打开。
-- [贴图窗口](../src/platform/windows/pin.rs) 独立持有合成图。Win32 按原始 RGBA 通道掩码绘制。焦点交接在编辑器关闭后进行，缩放、透明度和位置只影响显示。异步保存和复制按请求编号返回。
+- [贴图窗口](../src/platform/windows/pin.rs) 独立持有合成图。Win32 按原始 RGBA 通道掩码绘制。编辑器关闭时在同一 UI 线程核对前台窗口，只有原编辑器仍持有前台时才把焦点交给目标贴图。历史和剪贴板贴图在创建前记录前台窗口，执行延迟激活时丢弃过期请求。缩放、透明度和位置只影响显示。异步保存和复制按请求编号返回。
 - [剪贴板](../src/platform/windows/clipboard.rs) 在工作线程编码 PNG 并准备 DIB。主线程以仍存活的源窗口为所有者，打开后核对版本再发布。只有「从剪贴板贴图」读取图片，解码前关闭剪贴板。历史默认关闭，开启时只在内存中保留已输出的图片。
 - [快捷键设置](../src/platform/windows/settings.rs) 分开保存 13 项全局操作和 17 项编辑绑定。[全局键定义](../src/platform/windows/settings/globals.rs) 使用稳定的配置名，优先保留旧绑定。[托盘热键](../src/platform/windows/hotkeys.rs) 在所属线程调用 RegisterHotKey，先注册新组合，成功后才释放旧键。设置窗口录制时接收已经注册的组合，不触发对应功能。主进程通过私有管道传递启动命令及快捷键快照，界面进程校验后再替换绑定，普通截图和直接操作共用实时框选与编辑器。
 
@@ -93,6 +93,10 @@ macOS 的[快捷键设置](../native/macos/desktop/ShortcutSettings.m) 只在录
 
 浮动工具栏、选区工具栏、放大镜提示和历史面板共用 [Icon](../src/ui/icons.rs)。图标在编译时嵌入，采用同一套 24 × 24 坐标、圆角描边和比例。GPUI 按显示尺寸缓存 SVG 遮罩，再按按钮状态着色。两端共用[选区工具栏](../src/ui/editor/view/toolbar.rs)的排列和操作。
 
+[选区工具定义](../src/ui/toolbar/selection.rs) 集中维护按钮的动作、名称和图标。[编辑快捷键](../src/ui/editor/bindings.rs) 引用按钮定义，并保留既有命令编号。[设置页](../src/ui/toolbar/settings.rs) 将当前行映射到命令编号，排序前检查该行是否仍指向同一操作。Windows 的列表项和 macOS 的行快照保存这个编号，录制按键时用它定位操作。
+
+设置和右键操作共用[排序逻辑](../src/ui/toolbar.rs)。[顺序文件](../src/ui/toolbar/preferences.rs) 只保存图标标识，读取时忽略已移除或重复的标识，补齐新按钮。两端工具栏和 Windows 快捷键配置共用[本地文件读写](../src/platform/preferences.rs)，限制文件大小并在完整写入后替换。窄屏排序时展示完整顺序，退出后为直接入口留出首行位置。macOS 浮动工具栏的提示区域随按钮一起重排。
+
 ## 手动滚动长截图
 
 1. 两端用 `Action::Scroll` 从已确认的桌面选区启动。macOS 浮动条和全局键还可用 `StartMode::Scroll` 先框选，编辑器可见后再启动。已有标注时要求先撤销，避免固定页脚移动后遮盖位置错误。
@@ -115,11 +119,15 @@ macOS 的[快捷键设置](../native/macos/desktop/ShortcutSettings.m) 只在录
 
 [Annotations](../crates/snaprust-core/src/annotations.rs) 按绘制顺序保存标注，以一次提交为单位撤销和重做。实色遮盖与马赛克由用户手动绘制，草稿仅参与预览。导出始终从原图合成，不包含工具栏、选区边框、缩放和面板透明度。[桌面合成入口](../src/paint.rs) 把平台的文字绘制函数传给[核心绘制逻辑](../crates/snaprust-core/src/paint.rs)，核心无需依赖系统字体接口。
 
+[标注编辑](../src/ui/editor/objects.rs) 从最上层开始命中测试，空心形状只响应边线。蓝色调整点和白色选区手柄优先于标注本身。[MarkDrag](../crates/snaprust-core/src/annotations/geometry.rs) 根据按下时的原图坐标更新同一层，松开后记录一次替换，取消时恢复原值。重新输入文字时仅在预览中隐藏原文，确认后原位替换。修改、删除和撤销都会使合成预览与 OCR 缓存失效。
+
 [Capture](../src/capture.rs) 记录原图尺寸和显示尺寸。[FrozenFrame](../src/frame.rs) 管理底图的所有权，内部的 [BgraFrame](../crates/snaprust-core/src/frame.rs) 只需只读的 BGRA 字节、宽高、行跨度和原点。行跨度包含行末填充。区域截图保留它在显示器上的原点，读像素或提交裁剪时才减去该偏移，贴图定位只换算单位。
 
 macOS 真实截图优先使用 [IOSurface](../src/platform/macos/surface.rs)，由 [Bridge.m](../native/macos/Bridge.m) 在 GPUI 交互层下方按原位置显示。合成器、取色器和 Vision 共用这份只读底图。更新选区或关闭窗口时移除旧底图，最后一个读者释放原生引用和读锁。创建或挂载失败时改用紧密排列的 GPUI 纹理。练习图和 Windows 文件预览都使用纹理。
 
-[Preview](../src/ui/editor/preview.rs) 在原图像素与设备像素对齐时只合成标注覆盖的矩形。macOS 的 [Text.m](../native/macos/Text.m) 为文字测量和导出使用同一套 Core Text 排版。预览把各行字形的实际边界向外扩展两个原图像素，覆盖抗锯齿边缘，再裁到选区。普通截图的像素未对齐时合成完整选区，避免边缘错位。长图在两种缩放模式下都只上传标注范围，避免拖动时反复重绘整张长图。
+[Preview](../src/ui/editor/preview.rs) 在原图与设备像素对齐时，按[标注范围分区](../src/ui/editor/preview/regions.rs)。相交矩形反复合并，组内按原图层顺序绘制，马赛克始终能读到之前的标注。超过 32 个分区时合并成一个局部区域。上一帧的底图、选区、布局与分区中的有序标注内容一致时，复用文字测量和纹理。切换底图、重裁、修改标注时释放受影响的纹理。
+
+macOS 的 [Text.m](../native/macos/Text.m) 为文字测量和导出使用同一套 Core Text 排版。预览把各行字形的实际边界向外扩展两个原图像素，覆盖抗锯齿边缘，再裁到选区。普通截图的像素未对齐时用一张完整选区纹理，只有标注覆盖的区域需要转换 BGRA 和 RGBA。长图在两种缩放模式下都只上传标注范围，避免拖动时反复重绘整张长图。
 
 ## macOS 的文字标注与识别
 

@@ -10,6 +10,7 @@ use gpui::{Context, Window};
 
 pub(super) struct TextDraft {
     mark: Mark,
+    pub(super) target: Option<usize>,
     then: Option<Action>,
 }
 
@@ -31,24 +32,52 @@ fn normalize_lines(text: String) -> String {
 }
 
 impl Editor {
-    pub(super) fn begin_text(&mut self, mut mark: Mark, crop: Rect, window: &Window) {
+    pub(super) fn begin_text(
+        &mut self,
+        mut mark: Mark,
+        target: Option<usize>,
+        crop: Rect,
+        window: &Window,
+    ) {
         let Some(input) = &platform::SERVICES.text else {
             return;
         };
+        if target.is_some() {
+            (input.prepare)(window);
+            self.needs_preview = true;
+        }
         let viewport = self.viewport(window);
         let scale = viewport.scale;
         let font = mark.font_size();
-        let (anchor, mut frame) = placement(self.pointer, crop, font, scale);
+        let position = mark.points[0].map(|v| v.round() as u32);
+        let (anchor, mut frame) = placement(position, crop, font, scale);
         frame[0] += f64::from(viewport.origin.x);
         frame[1] += f64::from(viewport.origin.y);
-        mark.points[0] = anchor;
-        self.pending_text = Some(TextDraft { mark, then: None });
+        if self.review.is_some() {
+            frame = visible_frame(
+                frame,
+                window.viewport_size().height.to_f64(),
+                f64::from(font / scale[1]),
+            );
+        }
+        // A previously created label can extend outside a later crop.
+        // Keep its original anchor even if the input field needs clamping.
+        if target.is_none() {
+            mark.points[0] = anchor;
+        }
+        let [r, g, b] = mark.color;
+        let draft = self.pending_text.insert(TextDraft {
+            mark,
+            target,
+            then: None,
+        });
         (input.begin)(
             window,
             self.session,
             frame,
             (font / scale[1]) as f64,
-            self.color,
+            u32::from_be_bytes([0, r, g, b]),
+            &draft.mark.text,
         );
     }
 
@@ -68,13 +97,25 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(TextDraft { mut mark, then }) = self.pending_text.take() else {
+        let Some(TextDraft {
+            mut mark,
+            target,
+            then,
+        }) = self.pending_text.take()
+        else {
             return;
         };
+        self.needs_preview |= target.is_some();
         if !text.trim().is_empty() {
             mark.text = normalize_lines(text);
-            self.annotations.commit(vec![mark]);
-            self.invalidate_selection();
+            if let Some(index) = target {
+                if self.annotations.replace(index, mark) {
+                    self.invalidate_selection();
+                }
+            } else {
+                self.annotations.commit(vec![mark]);
+                self.invalidate_selection();
+            }
         }
         // Copy, Pin, save and OCR must see the just-committed pixels on the
         // first click. Empty input leaves both the image and undo stack alone.
@@ -82,6 +123,15 @@ impl Editor {
             self.action(action, window, cx);
         }
     }
+}
+
+// On a scrolled page the first line can be above the window even though
+// the user double-clicked a visible later line. Keep the native control in
+// view and let it scroll internally without moving the exported label.
+fn visible_frame([x, top, width, height]: [f64; 4], viewport_height: f64, font: f64) -> [f64; 4] {
+    let bottom = (top + height).clamp(0., viewport_height);
+    let y = top.clamp(0., (bottom - (font * 1.3).ceil()).max(0.));
+    [x, y, width, bottom - y]
 }
 
 // Leave room for the first glyph when the click is against the bottom or
@@ -117,6 +167,18 @@ mod tests {
         assert_eq!(
             normalize_lines("中\r\n文\r1\u{2028}2\u{2029}3".into()),
             "中\n文\n1\n2\n3"
+        );
+    }
+
+    #[test]
+    fn scrolled_text_field_stays_on_screen_without_shifting_the_label() {
+        assert_eq!(
+            visible_frame([18., -180., 200., 5200.], 600., 20.),
+            [18., 0., 200., 600.]
+        );
+        assert_eq!(
+            visible_frame([18., 599., 200., 110.], 600., 20.),
+            [18., 574., 200., 26.]
         );
     }
 

@@ -57,13 +57,23 @@ impl<S: AsRef<[u8]>> BgraFrame<S> {
     /// Strip native row padding for a texture fallback. The channel order
     /// stays BGRA so the result can be uploaded without a second conversion.
     pub fn packed_bgra(&self) -> Vec<u8> {
-        let row = self.width as usize * 4;
+        self.copy_rows([0, 0, self.width, self.height])
+    }
+
+    /// Preserve BGRA for a cropped texture. The rectangle is in source pixels.
+    pub fn packed_bgra_region(&self, rect: Rect) -> Option<Vec<u8>> {
+        Some(self.copy_rows(self.local_rect(rect)?))
+    }
+
+    fn copy_rows(&self, [x, y, width, height]: Rect) -> Vec<u8> {
+        let row = width as usize * 4;
         // Large zeroed buffers can use the desktop allocator's mappings.
-        let mut packed = vec![0; row * self.height as usize];
-        if row != 0 {
+        let mut packed = vec![0; row * height as usize];
+        if row != 0 && height != 0 {
+            let offset = y as usize * self.stride + x as usize * 4;
             for (out, src) in packed
                 .chunks_exact_mut(row)
-                .zip(self.storage.as_ref().chunks_exact(self.stride))
+                .zip(self.storage.as_ref()[offset..].chunks(self.stride))
             {
                 out.copy_from_slice(&src[..row]);
             }
@@ -142,6 +152,19 @@ impl From<RgbaImage> for BgraFrame<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cropped_bgra_strips_padding_and_keeps_channel_order_at_nonzero_origins() {
+        let frame = BgraFrame::new((0..32u8).collect::<Vec<_>>(), 3, 2, 16)
+            .unwrap()
+            .with_origin([13, 25]);
+        assert_eq!(
+            frame.packed_bgra_region([15, 25, 1, 2]).unwrap(),
+            [8, 9, 10, 11, 24, 25, 26, 27]
+        );
+        assert_eq!(frame.packed_bgra_region([12, 25, 1, 1]), None);
+        assert_eq!(frame.packed_bgra_region([15, 25, 2, 2]), None);
+    }
 
     #[test]
     fn validate_stride_before_sampling_and_preserve_borrowed_rows() {

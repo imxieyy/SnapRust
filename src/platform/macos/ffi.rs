@@ -126,6 +126,7 @@ unsafe extern "C" {
         height: f64,
         font_size: f64,
         rgb: u32,
+        initial: *const c_char,
     );
     pub(super) fn sr_commit_inline_text(view: *mut c_void, token: u64);
     #[cfg(feature = "visual-test")]

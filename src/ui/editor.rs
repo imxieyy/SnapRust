@@ -4,9 +4,12 @@
 mod actions;
 pub(crate) mod bindings;
 mod effects;
+#[cfg(all(test, windows, feature = "visual-test", debug_assertions))]
+mod interaction_tests;
 mod keyboard;
 #[cfg(target_os = "macos")]
 pub(crate) mod measure;
+mod objects;
 mod pointer;
 mod preview;
 mod reader;
@@ -26,7 +29,11 @@ use crate::{
 use gpui::{Context, FocusHandle, Window};
 use snaprust_core::actions::Action;
 pub use snaprust_core::actions::StartMode;
-use snaprust_core::{annotations::Annotations, ocr::OcrCache, reading};
+use snaprust_core::{
+    annotations::{Annotations, MarkDrag},
+    ocr::OcrCache,
+    reading,
+};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -47,7 +54,7 @@ pub struct Editor {
     review: Option<view::Review>,
 
     // The crop and all marks remain in source pixels. Preview images are disposable.
-    preview: Option<preview::Preview>,
+    preview: preview::Preview,
     needs_preview: bool,
     ocr: OcrCache,
     reader: Option<reader::Reader>,
@@ -65,6 +72,8 @@ pub struct Editor {
     color: u32,
     width: f32,
     annotations: Annotations,
+    selected_mark: Option<usize>,
+    mark_drag: Option<MarkDrag>,
     draft: Option<Mark>,
     pending_text: Option<text::TextDraft>,
 
@@ -72,6 +81,7 @@ pub struct Editor {
     notice: String,
     more: bool,
     tooltip: Option<Action>,
+    toolbar_order: crate::ui::toolbar::Order,
 }
 
 fn pixel_hex(image: &crate::frame::FrozenFrame, [x, y]: Pos) -> String {
@@ -106,7 +116,7 @@ impl Editor {
             scroll_task: None,
             review: None,
 
-            preview: None,
+            preview: preview::Preview::default(),
             needs_preview: false,
             ocr: OcrCache::default(),
             reader: None,
@@ -120,18 +130,31 @@ impl Editor {
             color: 0xff5147,
             width: 3.,
             annotations: Annotations::default(),
+            selected_mark: None,
+            mark_drag: None,
             draft: None,
             pending_text: None,
             state: EditorState::Ready,
             notice: String::new(),
             more: false,
             tooltip: None,
+            toolbar_order: crate::ui::toolbar::Order::selection(),
         };
         // The first pointer position is a selection boundary. The live
         // picker starts addressing individual pixels on its first event.
         this.pointer = this.position(window.mouse_position(), window);
         (this.mode, this.crop) = mode.initial(bounds);
         this
+    }
+
+    pub(crate) fn reload_toolbar(&mut self) -> bool {
+        if !self.toolbar_order.reload() {
+            return false;
+        }
+        self.toolbar_order.dismiss();
+        self.more = false;
+        self.tooltip = None;
+        true
     }
 
     fn mount_capture(capture: &mut Capture, window: &Window) {
@@ -228,6 +251,7 @@ impl Editor {
     // Moving a handle inside the frozen pixels is just a crop. Only a
     // confirmed move beyond them needs another one-shot region capture.
     fn finish_crop_change(&mut self) {
+        self.selected_mark = None;
         self.invalidate_selection();
         let Some(crop) = self.crop else { return };
         if self.capture.image.local_rect(crop).is_some() {
@@ -247,25 +271,32 @@ impl Editor {
     }
 
     // Pointer events may outnumber frames considerably on a trackpad.
-    // Coalesce them into a single preview upload per displayed frame.
-    fn refresh_preview(&mut self, window: &mut Window) {
-        if !std::mem::take(&mut self.needs_preview) {
+    // Prepare the changed patches once per displayed frame.
+    fn refresh_preview(&mut self, window: &mut Window, layout: preview::Layout) {
+        if !std::mem::take(&mut self.needs_preview) && self.preview.layout == layout {
             return;
         }
-        if let Some(old) = self.preview.take() {
-            let _ = window.drop_image(old.texture);
-        }
-        if let Some(crop) = self.crop
-            && self.capture.image.local_rect(crop).is_some()
-        {
-            self.preview = preview::Preview::build(
-                &self.capture.image,
-                crop,
-                self.annotations.marks(),
-                self.draft.as_ref(),
-                self.review.is_some() || self.scale(window) == [window.scale_factor(); 2],
-            );
-        }
+        let retire = |texture| {
+            let _ = window.drop_image(texture);
+        };
+        let Some(crop) = self
+            .crop
+            .filter(|&crop| self.capture.image.local_rect(crop).is_some())
+        else {
+            self.preview.clear(retire);
+            return;
+        };
+        // Only the native text field should display the label being edited.
+        let hidden = self.pending_text.as_ref().and_then(|draft| draft.target);
+        let marks = self
+            .annotations
+            .marks()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, mark)| (Some(index) != hidden).then_some(mark))
+            .chain(&self.draft);
+        self.preview
+            .update(&self.capture.image, crop, marks, layout, retire);
     }
 
     fn flattened(&self, crop: Rect) -> Picture {
@@ -280,6 +311,7 @@ impl Editor {
     fn can_edit(&self) -> bool {
         self.state == EditorState::Ready
             && self.drag.is_none()
+            && self.mark_drag.is_none()
             && self.draft.is_none()
             && self.pending_text.is_none()
     }

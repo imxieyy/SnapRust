@@ -68,6 +68,18 @@ impl FrozenFrame {
         self.0.bounds()
     }
 
+    /// A recapture can have exactly the same dimensions and different pixels.
+    pub(crate) fn same_source(&self, other: &Self) -> bool {
+        self.bounds() == other.bounds()
+            && match (self.0.storage(), other.0.storage()) {
+                (Backing::Texture(a), Backing::Texture(b)) => Arc::ptr_eq(a, b),
+                #[cfg(target_os = "macos")]
+                (Backing::Surface(a), Backing::Surface(b)) => Arc::ptr_eq(a, b),
+                #[cfg(target_os = "macos")]
+                _ => false,
+            }
+    }
+
     pub fn local_rect(&self, crop: Rect) -> Option<Rect> {
         self.0.local_rect(crop)
     }

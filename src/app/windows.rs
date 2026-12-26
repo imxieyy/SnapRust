@@ -178,7 +178,10 @@ fn current(cx: &AsyncApp) -> Option<WindowHandle<Editor>> {
 
 fn refresh_bindings(cx: &mut AsyncApp) {
     if let Some(editor) = current(cx) {
-        let _ = editor.update(cx, |_, _, cx| cx.notify());
+        let _ = editor.update(cx, |view, _, cx| {
+            view.reload_toolbar();
+            cx.notify();
+        });
     }
 }
 
@@ -346,6 +349,21 @@ impl Host {
         let Some(editor) = file::open(cx, path, self.session).await else {
             return false;
         };
+        if self.one_shot {
+            // The tray normally notifies the editor when settings close.
+            // A file opened from Explorer has no session, so refresh on focus.
+            let _ = editor.update(cx, |_, window, cx| {
+                cx.observe_window_activation(window, |view, window, cx| {
+                    if window.is_window_active() {
+                        let keys_changed = windows::refresh_file_shortcuts();
+                        if view.reload_toolbar() || keys_changed {
+                            cx.notify();
+                        }
+                    }
+                })
+                .detach();
+            });
+        }
         protect_export(editor, cx);
         true
     }

@@ -50,6 +50,7 @@ impl Editor {
         if self.scrolling() {
             return;
         }
+        self.toolbar_order.dismiss();
         if !platform::SERVICES.supports(action) {
             self.notice = "当前平台暂未提供此工具".into();
             cx.notify();
@@ -62,6 +63,12 @@ impl Editor {
         // Closing discards any draft and can interrupt a recognition request.
         if action != Action::Close && !self.prepare_edit(action, window) {
             return;
+        }
+        if matches!(
+            action,
+            Action::Tool(_) | Action::Undo | Action::Redo | Action::Recognize(_)
+        ) {
+            self.selected_mark = None;
         }
         match action {
             Action::More => self.more = !self.more,
@@ -98,8 +105,7 @@ impl Editor {
                     (text.prepare)(window);
                 }
             }
-            Action::Color(color) => self.color = color,
-            Action::Width(size) => self.width = size,
+            Action::Color(_) | Action::Width(_) => self.change_style(action, window),
             Action::Undo => {
                 self.annotations.undo();
                 self.invalidate_selection();

@@ -12,16 +12,19 @@ sealed class ShortcutsTest
 {
     const int Apply = 1, Close = 2, Field = 101, List = 102, Restore = 106;
     const int Clear = 107, Record = 109, Suggest = 110, Fill = 111;
-    const int Global = 120, Editor = 121, Guide = 122;
+    const int Global = 120, Editor = 121, Guide = 122, Toolbar = 123;
+    const int Up = 140, Down = 141, First = 142, Last = 143, DefaultOrder = 144;
+    const string DefaultTools = "Pin Copy Save Rectangle Ellipse Brush AnnotateText Arrow Ocr Mosaic Move Cover Qr Scroll Undo Redo Close";
+    const string TextFirst = "AnnotateText Pin Copy Save Rectangle Ellipse Brush Arrow Ocr Mosaic Move Cover Qr Scroll Undo Redo Close";
     const int Command = 0x111, Click = 0xf5, KeyDown = 0x100;
     const int F13 = 0x7c, F14 = 0x7d, F15 = 0x7e, F16 = 0x7f, F19 = 0x82;
     const int Timeout = 3000;
-    readonly string config;
+    readonly string config, order;
     readonly NativeWindow blocker = new NativeWindow();
     Process app, ui;
     IntPtr tray, dialog;
 
-    ShortcutsTest(string file) { config = file; }
+    ShortcutsTest(string file, string toolbarFile) { config = file; order = toolbarFile; }
 
     // Window handles are borrowed on the driver thread only. All callbacks
     // and marshalled strings live until the corresponding user32 call returns.
@@ -33,6 +36,7 @@ sealed class ShortcutsTest
     [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr w, int id);
     [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr w);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr w);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr w, int msg, IntPtr wp, IntPtr lp);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(
         IntPtr w, int msg, IntPtr wp, IntPtr lp, uint flags, uint timeout, out IntPtr result);
@@ -165,12 +169,118 @@ sealed class ShortcutsTest
 
     void Press(int id) { Send(Control(id), Click); }
 
-    void Select(int row, string expected)
+    void SelectRow(int row)
     {
         var list = Control(List);
-        Check(Send(list, 0x186, row) == row, "Cannot select shortcut row"); // LB_SETCURSEL
+        Check(Send(list, 0x186, row) == row, "Cannot select settings row"); // LB_SETCURSEL
         Send(dialog, Command, List | (1 << 16), list); // LBN_SELCHANGE
+    }
+
+    void Select(int row, string expected)
+    {
+        SelectRow(row);
         Check(Text(Field) == expected, "Wrong binding in row " + row + ", expected " + expected);
+    }
+
+    void ToolAt(int row, string title, string current, string original)
+    {
+        var list = Control(List);
+        int length = Send(list, 0x18a, row); // LB_GETTEXTLEN
+        Check(length > 0 && length < 128, "Unexpected toolbar row length");
+        var text = new StringBuilder(length + 1);
+        IntPtr result;
+        // LB_GETTEXT is marshalled by user32. Only read our isolated list.
+        string expected = (row + 1) + "\t" + title + "\t" + current + "\t" + original;
+        Check(SendMessageTimeout(list, 0x189, (IntPtr)row, text, 2, Timeout, out result) != IntPtr.Zero &&
+              result.ToInt32() > 0 && text.ToString() == expected,
+              "Expected " + title + " at toolbar row " + (row + 1));
+    }
+
+    void MoveText(int command, int row)
+    {
+        Press(command);
+        Check(Send(Control(List), 0x188) == row, "Toolbar selection lost after move"); // LB_GETCURSEL
+        ToolAt(row, "文字标注", "F17", "T");
+    }
+
+    void ExerciseToolbarKeys()
+    {
+        // Both tabs must edit the same action even when the row numbers differ.
+        Select(1, "P");
+        foreach (int id in new[] { Field, Apply, Record, Clear, Restore })
+            Check(IsWindowVisible(Control(id)), "Missing toolbar shortcut control " + id);
+        string idle = Text(Record);
+        Send(dialog, Command, List | (2 << 16), Control(List)); // LBN_DBLCLK
+        Check(Text(Record) != idle, "Double-click did not start toolbar shortcut recording");
+        Send(Control(Record), KeyDown, 27);
+        Set("F18");
+        Saved("pin=f18");
+        ToolAt(1, "贴到桌面", "F18", "P");
+        Press(Editor);
+        Select(0, "F18");
+        Press(Restore);
+        Select(0, "P");
+        Press(Toolbar);
+        ToolAt(1, "贴到桌面", "P", "P");
+        SelectRow(16); // Cancel is always Esc.
+        foreach (int id in new[] { Field, Apply, Record, Clear, Restore })
+            Check(!IsWindowVisible(Control(id)) || !IsWindowEnabled(Control(id)),
+                  "Fixed Escape action has an editable control " + id);
+        Press(First);
+        ToolAt(0, "取消", "Esc", "固定");
+        Check(!IsWindowEnabled(Control(Up)) && !IsWindowEnabled(Control(First)),
+              "Unexpected move controls for first item");
+        Press(Last);
+        ToolAt(16, "取消", "Esc", "固定");
+        Check(!IsWindowEnabled(Control(Down)) && !IsWindowEnabled(Control(Last)),
+              "Unexpected move controls for last item");
+        Check(File.ReadAllText(order).Trim() == TextFirst, "Shortcut edits rearranged the toolbar");
+    }
+
+    void ExerciseToolbar(bool restart)
+    {
+        var shortcuts = File.ReadAllText(config);
+        Press(Toolbar);
+        Check(IsWindowVisible(Control(List)) && Send(Control(List), 0x18b) == 17,
+              "Missing toolbar actions");
+        foreach (int id in new[] { Up, Down, First, Last, DefaultOrder })
+            Check(IsWindowVisible(Control(id)), "Missing toolbar action " + id);
+        if (!restart)
+        {
+            ToolAt(0, "贴到桌面", "P", "P");
+            ToolAt(6, "文字标注", "F17", "T");
+            // Simulate an editor saving a different order while this dialog is open.
+            Select(0, "P");
+            File.WriteAllText(order, TextFirst);
+            Press(Down);
+            Check(File.ReadAllText(order) == TextFirst, "A stale row overwrote a newer order");
+            ToolAt(0, "文字标注", "F17", "T");
+            Press(DefaultOrder);
+            Select(6, "F17");
+            MoveText(Up, 5);
+            MoveText(Down, 6);
+            MoveText(Last, 16);
+            MoveText(First, 0);
+        }
+        ToolAt(0, "文字标注", "F17", "T");
+        ToolAt(1, "贴到桌面", "P", "P");
+        Check(File.ReadAllText(order).Trim() == TextFirst, "Custom toolbar order did not persist");
+        if (restart)
+        {
+            Press(DefaultOrder);
+            ToolAt(0, "贴到桌面", "P", "P");
+            ToolAt(6, "文字标注", "F17", "T");
+            Check(File.ReadAllText(order).Trim() == DefaultTools, "Default toolbar order was not saved");
+        }
+        Check(File.ReadAllText(config) == shortcuts, "Sorting changed shortcut preferences");
+        if (!restart) ExerciseToolbarKeys();
+        Press(Editor);
+        Check(!IsWindowVisible(Control(Up)) && !IsWindowVisible(Control(DefaultOrder)),
+              "Toolbar controls leaked onto the shortcut page");
+        Select(4, "F19");
+        Press(Global);
+        Select(7, "Ctrl+Alt+Shift+F16");
+        Check(!Free(F13) && !Free(F16), "Sorting released a global shortcut");
     }
 
     void Set(string chord) { Text(Field, chord); Press(Apply); }
@@ -183,7 +293,9 @@ sealed class ShortcutsTest
     void OpenSettings()
     {
         Check(Owned(tray) && PostMessage(tray, Command, (IntPtr)10, IntPtr.Zero), "Settings command failed");
-        dialog = WaitForWindow("#32770", "SnapRust · 快捷键设置");
+        dialog = WaitForWindow("#32770", "SnapRust · 设置");
+        Check(IsWindowVisible(Control(Up)) && Send(Control(List), 0x18b) == 17,
+              "Settings did not start on the toolbar page");
         Press(Global);
         Check(Send(Control(List), 0x18b) == 13, "Missing global actions"); // LB_GETCOUNT
     }
@@ -226,6 +338,7 @@ sealed class ShortcutsTest
         else
         {
             Check(!Free(F16), "Saved global shortcut did not register on restart");
+            ExerciseToolbar(true);
             Press(Close);
             Check(SpinWait.SpinUntil(() => !Owned(dialog), Timeout), "Settings did not close");
             // On restart only these two bindings are enabled, in this order.
@@ -264,6 +377,7 @@ sealed class ShortcutsTest
             Press(Record);
             Send(Control(Record), KeyDown, F19);
             Saved("scroll=f19");
+            ExerciseToolbar(false);
         }
         else
         {
@@ -340,17 +454,19 @@ sealed class ShortcutsTest
         var folder = Path.Combine(Path.GetTempPath(), "SnapRust-shortcuts-" + Guid.NewGuid().ToString("N"));
         var local = Directory.CreateDirectory(Path.Combine(folder, "SnapRust"));
         var config = Path.Combine(local.FullName, "shortcuts.txt");
+        var order = Path.Combine(local.FullName, "selection-toolbar.txt");
         try
         {
             File.WriteAllText(config, "capture=ctrl-alt-shift-f13\nglobal_clipboard=\nglobal_toggle=\nannotate_text=f17\n");
-            new ShortcutsTest(config).Run(args[0], folder);
-            Console.WriteLine("Shortcut tabs, recording, conflict, replacement, restart, capture and scroll picker cancellation, clear, restore and recommendations passed.");
+            new ShortcutsTest(config, order).Run(args[0], folder);
+            Console.WriteLine("Toolbar ordering, restart and reset, shortcut tabs, recording, conflict, replacement, capture and scroll picker cancellation, clear, restore and recommendations passed.");
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
         finally
         {
             File.Delete(config);
+            File.Delete(order);
             if (Directory.GetFileSystemEntries(local.FullName).Length == 0) local.Delete();
             if (Directory.GetFileSystemEntries(folder).Length == 0) Directory.Delete(folder);
         }

@@ -227,10 +227,17 @@ impl SnapRust {
             }
             (Command::BindingsChanged, editor) => {
                 if let Some(editor) = editor {
-                    let _ = editor.update(cx, |_, _, cx| cx.notify());
+                    let _ = editor.update(cx, |view, _, cx| {
+                        view.reload_toolbar();
+                        cx.notify();
+                    });
                 }
                 if let Some(home) = current::<Home>(cx) {
-                    let _ = home.update(cx, |view, window, _| view.refresh_shortcuts(window));
+                    let _ = home.update(cx, |view, window, cx| {
+                        view.reload_toolbar();
+                        view.refresh_shortcuts(window);
+                        cx.notify();
+                    });
                 }
             }
             // The global actions above remain available during a request.

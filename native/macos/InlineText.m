@@ -100,7 +100,8 @@ void sr_prepare_inline_text(void *view) {
 }
 @end
 
-static void installTextView(NSView *editor, uint64_t token, NSRect bounds, CGFloat size, uint32_t rgb) {
+static void installTextView(NSView *editor, uint64_t token, NSRect bounds, CGFloat size,
+                            uint32_t rgb, NSString *initial) {
     NSView *host = editor.superview;
     NSWindow *window = editor.window;
     if (!window || !host || NSIsEmptyRect(bounds)) {
@@ -129,6 +130,7 @@ static void installTextView(NSView *editor, uint64_t token, NSRect bounds, CGFlo
     field.automaticSpellingCorrectionEnabled = NO;
     field.automaticQuoteSubstitutionEnabled = NO;
     field.automaticDashSubstitutionEnabled = NO;
+    field.string = initial;
     field.font = [NSFont systemFontOfSize:size];
     field.textColor = [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.0
                                          green:((rgb >> 8) & 255) / 255.0
@@ -142,6 +144,7 @@ static void installTextView(NSView *editor, uint64_t token, NSRect bounds, CGFlo
     field.textContainer.containerSize = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
     scroll.documentView = field;
     [host addSubview:scroll positioned:NSWindowAbove relativeTo:editor];
+    field.selectedRange = NSMakeRange(initial.length, 0);
     [field fitText];
 
     // The user may have switched apps since selecting T.
@@ -152,10 +155,13 @@ static void installTextView(NSView *editor, uint64_t token, NSRect bounds, CGFlo
 // GPUI lends the view on the main thread. Wait for its event handler to
 // return before changing first responder. A closed editor is never retained.
 void sr_begin_inline_text(void *view, uint64_t token, double x, double y,
-                          double width, double height, double fontSize, uint32_t rgb) {
+                          double width, double height, double fontSize, uint32_t rgb,
+                          const char *initial) {
     __weak NSView *editor = (__bridge NSView *)view;
+    // The block owns the copied string. Rust's pointer expires at return.
+    NSString *text = [NSString stringWithUTF8String:initial];
     dispatch_async(dispatch_get_main_queue(), ^{
-        installTextView(editor, token, NSMakeRect(x, y, width, height), fontSize, rgb);
+        installTextView(editor, token, NSMakeRect(x, y, width, height), fontSize, rgb, text);
     });
 }
 

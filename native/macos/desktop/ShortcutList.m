@@ -2,6 +2,7 @@
 // conflicts, updates bindings and publishes a single snapshot per edit.
 #import "ShortcutList.h"
 #import "KeyChord.h"
+#import "../SnapRust.h"
 
 static const CGFloat sectionHeight = 28;
 static const CGFloat rowHeight = 36;
@@ -125,7 +126,22 @@ static NSTextField *label(NSString *text, NSRect frame, CGFloat size, NSColor *c
         [self addSubview:note];
     }
 
-    SRKeyButton *record = [[SRKeyButton alloc] initWithFrame:NSMakeRect(keyX, y + 5, 112, 26)];
+    [self addKeycap:index title:title binding:binding suggestion:suggestion
+              frame:NSMakeRect(keyX, y + 5, 112, 26) target:target];
+
+    if (restore) {
+        [self addIcon:@"arrow.counterclockwise" help:[@"恢复默认 · " stringByAppendingString:title]
+               action:@selector(restoreBinding:) target:target index:index x:width - 65 y:y];
+    }
+    if (binding.length) {
+        [self addIcon:@"xmark" help:[@"清除快捷键 · " stringByAppendingString:title]
+               action:@selector(clearBinding:) target:target index:index x:width - 39 y:y];
+    }
+}
+
+- (void)addKeycap:(NSInteger)index title:(NSString *)title binding:(NSString *)binding
+       suggestion:(NSString *)suggestion frame:(NSRect)frame target:(id<SRShortcutEditing>)target {
+    SRKeyButton *record = [[SRKeyButton alloc] initWithFrame:frame];
     record.unbound = !binding.length;
     record.bordered = NO;
     record.suggested = suggestion.length > 0;
@@ -138,15 +154,37 @@ static NSTextField *label(NSString *text, NSRect frame, CGFloat size, NSColor *c
     NSString *state = record.suggested ? @"未启用，推荐 " : @"";
     [record setAccessibilityLabel:[NSString stringWithFormat:@"%@，%@%@，点按录制", title, state, record.title]];
     [self addSubview:record];
+}
 
-    if (restore) {
-        [self addIcon:@"arrow.counterclockwise" help:[@"恢复默认 · " stringByAppendingString:title]
-               action:@selector(restoreBinding:) target:target index:index x:width - 65 y:y];
+- (void)addToolbarItem:(NSInteger)row count:(NSInteger)count title:(NSString *)title
+                  icon:(NSImage *)icon shortcut:(NSInteger)shortcut binding:(NSString *)binding
+                target:(id<SRShortcutEditing>)target {
+    NSString *numbered = [NSString stringWithFormat:@"%02ld  %@", (long)row + 1, title];
+    CGFloat y = [self addTitle:numbered icon:icon];
+    CGFloat width = NSWidth(self.bounds);
+    NSRect keyFrame = NSMakeRect(width - 305, y + 5, 98, 26);
+    if (shortcut >= 0) {
+        // Use the command ID for recording, never its current toolbar position.
+        [self addKeycap:shortcut title:title binding:binding suggestion:@"" frame:keyFrame target:target];
+    } else {
+        NSTextField *fixed = label(binding, NSOffsetRect(keyFrame, 0, 4), 13, NSColor.secondaryLabelColor);
+        fixed.alignment = NSTextAlignmentCenter;
+        fixed.autoresizingMask = NSViewMinXMargin;
+        fixed.toolTip = @"此操作没有可修改的快捷键";
+        [self addSubview:fixed];
     }
-    if (binding.length) {
-        [self addIcon:@"xmark" help:[@"清除快捷键 · " stringByAppendingString:title]
-               action:@selector(clearBinding:) target:target index:index x:width - 39 y:y];
-    }
+
+    NSSegmentedControl *move = [NSSegmentedControl segmentedControlWithLabels:@[@"首位", @"上移", @"下移", @"末位"]
+        trackingMode:NSSegmentSwitchTrackingMomentary target:target action:@selector(moveToolbarItem:)];
+    move.tag = row;
+    move.frame = NSMakeRect(width - 198, y + 4, 186, 28);
+    move.autoresizingMask = NSViewMinXMargin;
+    [move setAccessibilityLabel:[@"调整位置 · " stringByAppendingString:title]];
+    [move setEnabled:row > 0 forSegment:SRToolbarFirst];
+    [move setEnabled:row > 0 forSegment:SRToolbarUp];
+    [move setEnabled:row + 1 < count forSegment:SRToolbarDown];
+    [move setEnabled:row + 1 < count forSegment:SRToolbarLast];
+    [self addSubview:move];
 }
 
 - (void)addIcon:(NSString *)name help:(NSString *)help action:(SEL)action
@@ -176,9 +214,13 @@ static NSTextField *label(NSString *text, NSRect frame, CGFloat size, NSColor *c
 - (void)addReferenceRows {
     [self addSection:@"框选与调整" hint:@"方向键按原图像素移动"];
     [self addReference:@"选择整个屏幕或整张图片" keys:@"⌘A"];
-    [self addReference:@"移动选区 1 像素 / 10 像素" keys:@"方向键 / ⇧ 方向键"];
+    [self addReference:@"移动选区或标注 1 像素 / 10 像素" keys:@"方向键 / ⇧ 方向键"];
     [self addReference:@"复制选区 / 取消" keys:@"回车 / Esc"];
+    [self addReference:@"工具栏排序 / 移动图标" keys:@"右键点图标 / ← →"];
+    [self addReference:@"结束排序" keys:@"回车 / Esc"];
     [self addSection:@"标注与识别" hint:@"文字输入时保留输入法按键"];
+    [self addReference:@"删除标注 / 取消选中" keys:@"Delete / Esc"];
+    [self addReference:@"修改已有文字" keys:@"双击文字"];
     [self addReference:@"确认文字 / 换行" keys:@"回车 / ⇧ 回车"];
     [self addReference:@"复制所选文字 / 识别整个选区" keys:@"⌘C / ⌘A"];
     [self addReference:@"取消本段文字或退出选字" keys:@"Esc"];

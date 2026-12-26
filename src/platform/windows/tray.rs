@@ -389,7 +389,7 @@ fn popup_menu(active: bool) -> HMENU {
             DestroyMenu(recent);
         }
         AppendMenuW(popup, MF_SEPARATOR, 0, ptr::null());
-        AppendMenuW(popup, MF_STRING, SETTINGS, w!("快捷键设置…"));
+        AppendMenuW(popup, MF_STRING, SETTINGS, w!("设置…"));
         if !active {
             AppendMenuW(popup, MF_SEPARATOR, 0, ptr::null());
             AppendMenuW(popup, MF_STRING, RETRY, w!("重试注册不可用的快捷键"));

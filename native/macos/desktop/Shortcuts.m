@@ -204,7 +204,7 @@ static BOOL validChordOrEmpty(id value) {
             item.toolTip = @"默认快捷键已被占用，当前使用备用快捷键";
             break;
         case SRShortcutUnavailable:
-            item.toolTip = _wanted[index].length ? @"快捷键已被占用，请在快捷键设置中重新录制" : nil;
+            item.toolTip = _wanted[index].length ? @"快捷键已被占用，请在「设置」中重新录制" : nil;
             break;
     }
 }

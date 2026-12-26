@@ -43,14 +43,17 @@ void sr_render_shortcuts(const char *directory) {
         [panel buildWindow];
         NSWindow *window = [panel valueForKey:@"window"];
         NSSegmentedControl *tabs = [panel valueForKey:@"groups"];
+        NSSegmentedControl *bars = [panel valueForKey:@"toolbarKind"];
         NSView *root = window.contentView;
-        if (!root || window.visible || tabs.segmentCount != 3) abort();
-        NSArray<NSString *> *names = @[@"shortcuts", @"editor-keys", @"key-reference"];
+        if (!root || window.visible || tabs.segmentCount != 4 || bars.segmentCount != 2) abort();
+        NSArray<NSString *> *names = @[@"toolbar-order", @"launcher-order", @"shortcuts", @"editor-keys", @"key-reference"];
+        const NSUInteger expectedIcons[] = {17, 14, 13, 17, 0};
         NSString *folder = [NSString stringWithUTF8String:directory];
         for (NSString *appearance in @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]) {
             window.appearance = [NSAppearance appearanceNamed:appearance];
             for (NSUInteger i = 0; i < names.count; ++i) {
-                tabs.selectedSegment = i;
+                tabs.selectedSegment = i == 0 ? 0 : i - 1;
+                bars.selectedSegment = i == 1 ? 1 : 0;
                 [panel switchGroup:nil];
                 [root layoutSubtreeIfNeeded];
                 NSScrollView *scroll = [panel valueForKey:@"scroll"];
@@ -58,7 +61,7 @@ void sr_render_shortcuts(const char *directory) {
                 for (NSView *view in scroll.documentView.subviews) {
                     if ([view isKindOfClass:NSImageView.class]) ++icons;
                 }
-                if (icons != (i == 0 ? 13 : i == 1 ? 17 : 0) || window.visible) abort();
+                if (icons != expectedIcons[i] || window.visible) abort();
                 NSBitmapImageRep *bitmap = [root bitmapImageRepForCachingDisplayInRect:root.bounds];
                 [root cacheDisplayInRect:root.bounds toBitmapImageRep:bitmap];
                 NSData *png = [bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];

@@ -4,6 +4,7 @@ pub(crate) mod editor;
 #[cfg(target_os = "macos")]
 pub(crate) mod home;
 mod icons;
+pub(crate) mod toolbar;
 pub use icons::Icon;
 #[cfg(all(feature = "visual-test", target_os = "macos"))]
 pub(crate) mod visual;

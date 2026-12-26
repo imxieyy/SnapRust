@@ -341,11 +341,23 @@ pub fn begin_inline_text(
     [x, y, width, height]: [f64; 4],
     font_size: f64,
     rgb: u32,
+    initial: &str,
 ) {
     // SAFETY: Called on GPUI's main thread. AppKit keeps only a weak reference
-    // to the borrowed NSView and copies the geometry before returning.
+    // to the borrowed NSView and copies the geometry and UTF-8 string before
+    // returning. The deferred dialog reply identifies the same editor token.
     unsafe {
-        ffi::sr_begin_inline_text(appkit(window), token, x, y, width, height, font_size, rgb);
+        ffi::sr_begin_inline_text(
+            appkit(window),
+            token,
+            x,
+            y,
+            width,
+            height,
+            font_size,
+            rgb,
+            string(initial).as_ptr(),
+        );
     }
 }
 

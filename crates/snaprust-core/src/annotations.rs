@@ -1,12 +1,40 @@
-//! Store marks in painting order. One user operation can add several
-//! marks, all of which belong to one undo step.
+//! Store marks in painting order. History holds the inverse of each user
+//! operation, so edits never duplicate unrelated strokes or reorder layers.
+mod geometry;
+
+pub use geometry::{Grip, MarkDrag, bounds, grips, hit, hit_grip, translate};
+
 use crate::paint::Mark;
 
 #[derive(Default)]
 pub struct Annotations {
     marks: Vec<Mark>,
-    group_sizes: Vec<usize>,
-    undone: Vec<Vec<Mark>>,
+    undo: Vec<Change>,
+    redo: Vec<Change>,
+}
+
+enum Change {
+    Insert(usize, Vec<Mark>),
+    Remove(usize, usize),
+    Replace(usize, Mark),
+}
+
+impl Change {
+    fn apply(self, marks: &mut Vec<Mark>) -> Self {
+        match self {
+            Self::Insert(index, group) => {
+                let count = group.len();
+                marks.splice(index..index, group);
+                Self::Remove(index, count)
+            }
+            Self::Remove(index, count) => {
+                Self::Insert(index, marks.drain(index..index + count).collect())
+            }
+            Self::Replace(index, mark) => {
+                Self::Replace(index, std::mem::replace(&mut marks[index], mark))
+            }
+        }
+    }
 }
 
 impl Annotations {
@@ -15,33 +43,53 @@ impl Annotations {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.group_sizes.is_empty()
+        !self.undo.is_empty()
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.undone.is_empty()
+        !self.redo.is_empty()
+    }
+
+    fn record(&mut self, change: Change) {
+        self.redo.clear();
+        self.undo.push(change);
     }
 
     pub fn commit(&mut self, marks: Vec<Mark>) {
         if marks.is_empty() {
             return;
         }
-        self.undone.clear();
-        self.group_sizes.push(marks.len());
+        self.record(Change::Remove(self.marks.len(), marks.len()));
         self.marks.extend(marks);
     }
 
+    pub fn replace(&mut self, index: usize, mark: Mark) -> bool {
+        if self.marks.get(index).is_none_or(|old| old == &mark) {
+            return false;
+        }
+        let inverse = Change::Replace(index, mark).apply(&mut self.marks);
+        self.record(inverse);
+        true
+    }
+
+    pub fn remove(&mut self, index: usize) -> bool {
+        if index >= self.marks.len() {
+            return false;
+        }
+        let inverse = Change::Remove(index, 1).apply(&mut self.marks);
+        self.record(inverse);
+        true
+    }
+
     pub fn undo(&mut self) {
-        if let Some(count) = self.group_sizes.pop() {
-            let group = self.marks.split_off(self.marks.len() - count);
-            self.undone.push(group);
+        if let Some(change) = self.undo.pop() {
+            self.redo.push(change.apply(&mut self.marks));
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(group) = self.undone.pop() {
-            self.group_sizes.push(group.len());
-            self.marks.extend(group);
+        if let Some(change) = self.redo.pop() {
+            self.undo.push(change.apply(&mut self.marks));
         }
     }
 }
@@ -91,5 +139,30 @@ mod tests {
         annotations.redo();
         assert!(!annotations.can_redo());
         assert_eq!(annotations.marks().len(), 1);
+    }
+
+    #[test]
+    fn edits_preserve_grouping_and_stacking_through_undo_and_redo() {
+        let mut annotations = Annotations::default();
+        annotations.commit(vec![mark(1.), mark(2.)]);
+        annotations.commit(vec![mark(3.)]);
+        assert!(annotations.replace(1, mark(4.)));
+        assert!(annotations.remove(0));
+        assert_eq!(annotations.marks(), &[mark(4.), mark(3.)]);
+        annotations.undo();
+        assert_eq!(annotations.marks(), &[mark(1.), mark(4.), mark(3.)]);
+        annotations.undo();
+        assert_eq!(annotations.marks(), &[mark(1.), mark(2.), mark(3.)]);
+        assert!(!annotations.replace(0, mark(1.)));
+        assert!(!annotations.replace(3, mark(4.)));
+        assert!(!annotations.remove(3));
+        assert!(annotations.can_redo());
+        annotations.undo();
+        annotations.undo();
+        assert!(annotations.marks().is_empty());
+        for _ in 0..4 {
+            annotations.redo();
+        }
+        assert_eq!(annotations.marks(), &[mark(4.), mark(3.)]);
     }
 }

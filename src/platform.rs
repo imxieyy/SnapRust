@@ -1,6 +1,7 @@
 //! Desktop services selected at compile time. Backends use owned events
 //! for asynchronous completion and never expose native pointers to views.
 pub(crate) mod keys;
+pub(crate) mod preferences;
 pub(crate) mod scroll;
 
 // CGDirectDisplayID is 32-bit. GPUI represents a Windows monitor with
@@ -103,7 +104,9 @@ type PinImage = fn(&Picture, ScreenId, [f64; 4], &Window) -> bool;
 
 pub(crate) struct TextInput {
     pub prepare: fn(&Window),
-    pub begin: fn(&Window, SessionId, [f64; 4], f64, u32),
+    // The UI thread lends LF-separated text until begin returns. Each
+    // backend copies it before scheduling its native field for this session.
+    pub begin: fn(&Window, SessionId, [f64; 4], f64, u32, &str),
     pub commit: fn(&Window, SessionId),
     pub bounds: fn(Rect, [f32; 2], f32, &str) -> Rect,
     pub draw: fn(&mut RgbaImage, [f32; 2], f32, [u8; 3], &str),

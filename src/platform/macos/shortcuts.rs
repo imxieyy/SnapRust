@@ -1,7 +1,10 @@
 //! Transport between AppKit's settings window and the editor's binding table.
 //! All calls are made on the main thread. No event tap or input permission.
 use super::{ffi, string};
-use crate::ui::editor::bindings;
+use crate::ui::{
+    editor::bindings,
+    toolbar::{Move, Toolbar, ToolbarRow},
+};
 use std::{
     cell::RefCell,
     ffi::{CStr, CString, c_char},
@@ -59,6 +62,86 @@ fn reply(text: &str) -> *const c_char {
         *last = string(text);
         last.as_ptr()
     })
+}
+
+// Mirrors SnapRust.h. AppKit rebuilds the rows synchronously on the main
+// thread. Keep a single snapshot so a concurrent edit cannot pair one
+// button's title with another button's shortcut while building the list.
+thread_local! {
+    static TOOLBAR_ROWS: RefCell<Vec<ToolbarRow>> = const { RefCell::new(Vec::new()) };
+}
+
+fn toolbar(launcher: bool) -> Toolbar {
+    if launcher {
+        Toolbar::Launcher
+    } else {
+        Toolbar::Selection
+    }
+}
+
+#[repr(C)]
+struct ToolbarItem {
+    title: *const c_char,
+    shortcut: i32,
+}
+
+#[repr(C)]
+struct ToolbarResult {
+    error: *const c_char,
+    row: i32,
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn sr_toolbar_load(launcher: bool) -> i32 {
+    let items = toolbar(launcher).items();
+    let count = items.len() as i32;
+    TOOLBAR_ROWS.set(items);
+    count
+}
+
+// The returned structs are passed by value. Any non-null pointer is lent by
+// reply() until the next bridge call and is copied immediately by AppKit.
+#[unsafe(no_mangle)]
+extern "C" fn sr_toolbar_item(row: i32) -> ToolbarItem {
+    let item =
+        TOOLBAR_ROWS.with_borrow(|items| items.get(row as usize).copied().unwrap_or_default());
+    ToolbarItem {
+        title: reply(item.label),
+        shortcut: item.shortcut.map_or(-1, |i| i as i32),
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn sr_toolbar_move(launcher: bool, row: i32, edit: i32) -> ToolbarResult {
+    let edit = match edit {
+        0 => Move::First,
+        1 => Move::Up,
+        2 => Move::Down,
+        3 => Move::Last,
+        4 => Move::Reset,
+        _ => {
+            return ToolbarResult {
+                error: reply("请选择有效的排序操作。"),
+                row,
+            };
+        }
+    };
+    let Some(item) = TOOLBAR_ROWS.with_borrow(|items| items.get(row as usize).copied()) else {
+        return ToolbarResult {
+            error: reply("工具栏已更新，请重新选择要移动的工具。"),
+            row,
+        };
+    };
+    match toolbar(launcher).apply(row as usize, edit, item.shortcut) {
+        Ok(index) => ToolbarResult {
+            error: ptr::null(),
+            row: index as i32,
+        },
+        Err(message) => ToolbarResult {
+            error: reply(message),
+            row,
+        },
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -137,6 +220,35 @@ extern "C" fn sr_editor_key_reset() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toolbar_rows_have_stable_binding_indices_and_one_fixed_command() {
+        for (launcher, count, fixed) in [(false, 17, "取消"), (true, 14, "设置")] {
+            assert_eq!(sr_toolbar_load(launcher), count);
+            let rows = (0..count)
+                .map(|row| {
+                    let item = sr_toolbar_item(row);
+                    // SAFETY: copy this borrowed UTF-8 label before the next call.
+                    (unsafe { read(item.title) }.unwrap(), item.shortcut)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(rows.iter().filter(|(_, index)| *index < 0).count(), 1);
+            assert!(
+                rows.iter()
+                    .any(|(label, index)| label == fixed && *index == -1)
+            );
+            assert_eq!(rows[0].1, if launcher { 0 } else { 12 });
+            assert_eq!(sr_toolbar_item(count).shortcut, -1);
+            assert!(!sr_toolbar_move(launcher, -1, 1).error.is_null());
+            assert!(!sr_toolbar_move(launcher, 0, 5).error.is_null());
+            let last = sr_toolbar_move(launcher, 0, 3);
+            assert!(last.error.is_null());
+            assert_eq!(last.row, count - 1);
+            let first = sr_toolbar_move(launcher, count - 1, 0);
+            assert!(first.error.is_null());
+            assert_eq!(first.row, 0);
+        }
+    }
 
     #[test]
     fn settings_rows_resolve_to_live_toolbar_icons() {

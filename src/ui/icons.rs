@@ -17,6 +17,11 @@ macro_rules! icons {
             #[cfg(test)]
             const ALL: &[Self] = &[$(Self::$name),+];
 
+            // Stable toolbar keys are independent of translated labels and shortcuts.
+            pub(crate) const fn id(self) -> &'static str {
+                match self { $(Self::$name => stringify!($name)),+ }
+            }
+
             pub(crate) fn artwork(self) -> &'static [u8] {
                 match self {
                     $(Self::$name => concat!(

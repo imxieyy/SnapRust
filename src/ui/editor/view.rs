@@ -4,7 +4,7 @@
 mod magnifier;
 pub(super) mod toolbar;
 
-use super::{Action, Editor, EditorState, StartMode};
+use super::{Action, Editor, EditorState, StartMode, preview::Layout};
 use crate::{
     paint::{Rect, Tool},
     selection::{self, Pos},
@@ -14,6 +14,7 @@ use gpui::{
     Bounds, Context, CursorStyle, Div, FontWeight, MouseButton, ObjectFit, Point, ScrollEvent,
     Size, Window, div, img, point, prelude::*, px, rgb, rgba, size,
 };
+use snaprust_core::annotations::{self, Grip};
 
 const EDGE: u32 = 0x60CCFF;
 const LABEL: u32 = 0xF2F3F5;
@@ -39,6 +40,20 @@ pub(super) struct Viewport {
 }
 
 impl Viewport {
+    fn preview_layout(&self, dpi: f32, long_image: bool) -> Layout {
+        let aligned = |offset: f32| {
+            let pixel = offset * dpi;
+            (pixel - pixel.round()).abs() < 0.001
+        };
+        if self.scale == [dpi; 2] && aligned(self.origin.x) && aligned(self.origin.y) {
+            Layout::Split
+        } else if long_image {
+            Layout::Combined
+        } else {
+            Layout::Full
+        }
+    }
+
     fn new(size: Size<f32>, [width, height]: Pos, fit_file: bool) -> Self {
         let sx = width as f32 / size.width.max(1.);
         let sy = height as f32 / size.height.max(1.);
@@ -83,6 +98,11 @@ impl Viewport {
                 view.origin.x = (size.width - pixels[0] as f32 / scale) * 0.5;
                 view.scroll_range = (pixels[1] as f32 / scale - size.height + 2. * margin).max(0.);
                 view.origin.y = margin - offset.clamp(0., view.scroll_range);
+                if scale == dpi {
+                    // Keep fractional scrolling in Review, but draw and hit-test
+                    // on the same device grid without rebuilding every patch.
+                    view.origin = view.origin.map(|point| (point * dpi).round() / dpi);
+                }
             }
         }
         view
@@ -218,7 +238,10 @@ impl Editor {
     }
 
     fn scroll_review(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_edit() || self.reader.as_ref().is_some_and(|r| r.dragging) {
+        if self.toolbar_order.editing()
+            || !self.can_edit()
+            || self.reader.as_ref().is_some_and(|r| r.dragging)
+        {
             return;
         }
         let delta = event.delta.pixel_delta(px(36.)).y.as_f32();
@@ -248,6 +271,16 @@ impl Editor {
     pub(super) fn cursor(&self, window: &Window) -> CursorStyle {
         if self.reader.is_some() {
             return CursorStyle::IBeam;
+        }
+        if let Some(grip) = self.mark_grip(window) {
+            return match grip {
+                Grip::TopLeft | Grip::BottomRight => CursorStyle::ResizeUpLeftDownRight,
+                Grip::TopRight | Grip::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+                Grip::Start | Grip::End => CursorStyle::Crosshair,
+            };
+        }
+        if self.mark_drag.is_some() {
+            return CursorStyle::ClosedHand;
         }
         if let Some(handle) = self.handle(window) {
             use selection::Handle::*;
@@ -291,7 +324,13 @@ impl Editor {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, _, window, cx| this.action(Action::Close, window, cx)),
+                cx.listener(|this, _, window, cx| {
+                    if this.toolbar_order.dismiss() {
+                        cx.notify();
+                    } else {
+                        this.action(Action::Close, window, cx);
+                    }
+                }),
             )
             .when_some(self.capture.image.texture(), |layer, texture| {
                 let frame = viewport.bounds(self.capture.image.bounds());
@@ -315,10 +354,10 @@ impl Editor {
         viewport: &Viewport,
     ) -> Div {
         let size = bounds.size;
-        if let Some(preview) = &self.preview {
-            let patch = viewport.bounds(preview.bounds);
+        for (rect, texture) in self.preview.layers() {
+            let patch = viewport.bounds(rect);
             view = view.child(
-                img(preview.texture.clone())
+                img(texture.clone())
                     .absolute()
                     .left(px(patch.left()))
                     .top(px(patch.top()))
@@ -359,14 +398,55 @@ impl Editor {
                 );
             }
         }
+        if let Some(index) = self.selected_mark
+            && let Some(mark) = self.selected()
+            && self.pending_text.is_none()
+        {
+            // Round blue grips identify individual objects. The square white
+            // handles on the selection still belong to the screenshot.
+            if mark.tool != Tool::Arrow
+                && let Some(rect) =
+                    annotations::bounds(mark, self.preview.text_bounds(index, mark, crop))
+            {
+                let frame = viewport.bounds(rect);
+                let pad = match mark.tool {
+                    Tool::Rectangle | Tool::Brush => 2. + mark.width / viewport.scale[0] / 2.,
+                    _ => 2.,
+                };
+                view = view.child(
+                    area(
+                        frame.left() - pad,
+                        frame.top() - pad,
+                        frame.size.width + pad * 2.,
+                        frame.size.height + pad * 2.,
+                    )
+                    .border_1()
+                    .border_color(rgb(ACCENT))
+                    .rounded(px(2.)),
+                );
+            }
+            for (_, pos) in annotations::grips(mark) {
+                let center = viewport.position(pos);
+                view = view.child(
+                    area(center.x - 4.5, center.y - 4.5, 9., 9.)
+                        .rounded_full()
+                        .bg(rgb(ACCENT))
+                        .border_1()
+                        .border_color(rgb(WHITE)),
+                );
+            }
+        }
         view.child(dimensions(crop, bounds, viewport))
     }
 }
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.refresh_preview(window);
         let viewport = self.viewport(window);
+        self.refresh_preview(
+            window,
+            viewport.preview_layout(window.scale_factor(), self.review.is_some()),
+        );
         let screen = self.screen_layer(window, &viewport, cx);
         if self.mode == StartMode::Color {
             // The picker must show original colors without selection tint.
@@ -382,7 +462,7 @@ impl Render for Editor {
         let choosing = self.crop.is_none() || self.drag.is_some();
         let mut view = self.selection_layer(screen, crop, bounds, &viewport);
         if !choosing && self.draft.is_none() && self.state == EditorState::Ready {
-            view = view.child(self.toolbar(bounds, &viewport, cx));
+            view = view.child(self.toolbar(bounds, &viewport, window, cx));
         }
         if !self.notice.is_empty() {
             view = view.child(prompt(&self.notice));
@@ -433,6 +513,29 @@ mod tests {
                 end.image_point(p).map(|n| n.round() as u32),
                 point(last[0], last[1])
             );
+        }
+    }
+
+    #[test]
+    fn independent_patches_require_an_aligned_pixel_grid() {
+        let native = Viewport::new(size(800., 600.), [1600, 1200], false);
+        assert!(native.preview_layout(2., false) == Layout::Split);
+        let fractional = Viewport::new(size(800., 600.), [1200, 900], false);
+        assert!(fractional.preview_layout(2., false) == Layout::Full);
+        assert!(fractional.preview_layout(2., true) == Layout::Combined);
+        let centered = Viewport::new(size(800., 600.), [1599, 1200], true);
+        assert!(centered.preview_layout(2., false) == Layout::Full);
+    }
+
+    #[test]
+    fn fractional_scrolling_keeps_native_detail_patches_aligned() {
+        for offset in [0., 0.25, 0.5, 1.25] {
+            let view =
+                Viewport::long_image(size(800., 600.), [801, 5000], Review::Detail(offset), 2.);
+            assert!(view.preview_layout(2., true) == Layout::Split);
+            assert!((view.origin.y - (64. - offset)).abs() <= 0.25);
+            let target = [120, 560];
+            assert_eq!(view.image_point(view.position(target)), point(120., 560.));
         }
     }
 

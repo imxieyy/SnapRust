@@ -60,8 +60,8 @@ impl Editor {
         }
         // A fixed footer moves when joined. A cover attached to that footer
         // must never silently reveal the pixels the user already hid.
-        if self.annotations.can_undo() || self.pending_text.is_some() {
-            return Some("请先撤销标注，完成长截图后再标注");
+        if !self.annotations.marks().is_empty() || self.pending_text.is_some() {
+            return Some("请先撤销或删除标注，完成长截图后再标注");
         }
         let [_, _, w, h] = self.selection_or_target();
         size_notice(w, h)
@@ -116,6 +116,7 @@ impl Editor {
 
     pub(super) fn install_long_image(&mut self, frame: FrozenFrame, window: &mut Window) {
         self.annotations = Default::default();
+        self.selected_mark = None;
         if let Some(texture) = self.capture.image.texture() {
             let _ = window.drop_image(texture);
         }

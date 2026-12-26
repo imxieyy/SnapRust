@@ -64,7 +64,11 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.state != EditorState::Ready {
+        if self.state != EditorState::Ready || self.mark_drag.is_some() {
+            return;
+        }
+        if self.toolbar_order.dismiss() {
+            cx.notify();
             return;
         }
         // Clicks inside the text field stay in the native control. A click on the canvas
@@ -105,16 +109,29 @@ impl Editor {
             return;
         };
         let inside = selection::contains(crop, self.pointer);
-        if clicks >= 2 && inside && self.tool == Tool::Select {
-            self.action(Action::Copy, window, cx);
-        } else if let Some(handle) = self.handle(window) {
+        if let Some(index) = self.selected_mark
+            && let Some(grip) = self.mark_grip(window)
+        {
+            self.press_mark(index, Some(grip), crop, clicks, window);
+            return;
+        }
+        self.selected_mark = None;
+        if let Some(handle) = self.handle(window) {
             self.drag = Some(Drag::Resize(handle, crop));
+        } else if inside
+            && matches!(self.tool, Tool::Select | Tool::Text)
+            && let Some(index) = self.mark_at_pointer(crop, window)
+            && (self.tool == Tool::Select || self.annotations.marks()[index].tool == Tool::Text)
+        {
+            self.press_mark(index, None, crop, clicks, window);
+        } else if clicks >= 2 && inside && self.tool == Tool::Select {
+            self.action(Action::Copy, window, cx);
         } else if !inside {
             self.drag = Some(Drag::New(self.pointer));
         } else {
             match self.tool {
                 Tool::Select => self.drag = Some(Drag::Move(self.pointer, crop)),
-                Tool::Text => self.begin_text(self.fresh_mark(window), crop, window),
+                Tool::Text => self.begin_text(self.fresh_mark(window), None, crop, window),
                 _ => self.draft = Some(self.fresh_mark(window)),
             }
         }
@@ -139,7 +156,7 @@ impl Editor {
         }
         let before = self.cursor(window);
         self.pointer = pos;
-        if self.drag.is_some() || self.draft.is_some() {
+        if self.drag.is_some() || self.draft.is_some() || self.mark_drag.is_some() {
             self.update_drag();
         } else if self.crop.is_some() && self.cursor(window) == before {
             return;
@@ -148,7 +165,11 @@ impl Editor {
     }
 
     fn update_drag(&mut self) {
-        if let Some(drag) = self.drag {
+        if let (Some(drag), Some(crop)) = (&self.mark_drag, self.crop) {
+            if drag.update(&mut self.annotations, self.pointer, crop) {
+                self.invalidate_selection();
+            }
+        } else if let Some(drag) = self.drag {
             self.crop = Some(drag.update(self.pointer, self.size()));
             self.invalidate_selection();
         } else if let (Some(mark), Some([x, y, w, h])) = (&mut self.draft, self.crop) {
@@ -176,11 +197,18 @@ impl Editor {
             self.end_text_drag(self.position(event.position, window), cx);
             return;
         }
-        if self.state != EditorState::Ready || (self.drag.is_none() && self.draft.is_none()) {
+        if self.state != EditorState::Ready
+            || (self.drag.is_none() && self.draft.is_none() && self.mark_drag.is_none())
+        {
             return;
         }
         self.pointer = self.position(event.position, window);
         self.update_drag();
+        if let Some(drag) = self.mark_drag.take() {
+            drag.finish(&mut self.annotations);
+            cx.notify();
+            return;
+        }
         if let Some(Drag::New([x, y])) = self.drag.take() {
             if cfg!(windows) && !self.fitted_image() {
                 // Only the live picker highlights windows. In the editor a
@@ -197,10 +225,21 @@ impl Editor {
             self.confirm_selection(window, cx);
             return;
         }
-        if let Some(mark) = self.draft.take()
-            && (mark.points.len() > 1 || mark.tool == Tool::Brush)
-        {
-            self.annotations.commit(vec![mark]);
+        if let Some(mark) = self.draft.take() {
+            // A click can pick an old object with a drawing tool still
+            // active. A drag can always draw across existing annotations.
+            if mark.points.len() == 1
+                && let Some(crop) = self.crop
+                && let Some(index) = self.mark_at_pointer(crop, window)
+            {
+                self.select_mark(index);
+                self.needs_preview = true;
+                cx.notify();
+                return;
+            }
+            if mark.points.len() > 1 || mark.tool == Tool::Brush {
+                self.annotations.commit(vec![mark]);
+            }
         }
         self.finish_crop_change();
         cx.notify();

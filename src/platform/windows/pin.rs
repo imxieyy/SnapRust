@@ -41,10 +41,17 @@ struct Pin {
     painted: Cell<bool>,
 }
 
+#[derive(Clone, Copy)]
+struct Handoff {
+    editor: HWND,
+    pin: HWND,
+}
+
 thread_local! {
     // Clone the Rc before any Win32 call: focus, menu and close can reenter.
     static PINS: RefCell<Vec<Rc<Pin>>> = const { RefCell::new(Vec::new()) };
-    static PENDING: Cell<HWND> = const { Cell::new(null_mut()) };
+    // The source HWND is borrowed only for an identity check on this thread.
+    static PENDING: Cell<Option<Handoff>> = const { Cell::new(None) };
 }
 
 fn lookup(hwnd: HWND) -> Option<Rc<Pin>> {
@@ -97,13 +104,24 @@ pub(crate) fn toggle_all() {
     }
 }
 
-/// GPUI defers closing the editor. Focus our pin *after* that hand-off,
-/// outside the GPUI window-removal callback, without synthesizing any keys.
+/// GPUI posts an asynchronous hide when it drops the editor. Its callbacks
+/// have been detached by now, but queuing another message would let Windows
+/// pick an unrelated foreground window before this same-thread hand-off.
 pub(crate) fn focus_pending() {
-    let hwnd = PENDING.replace(null_mut());
-    if !hwnd.is_null() {
-        // SAFETY: Destruction clears PENDING. No pointer data travels in the message.
-        unsafe { PostMessageW(hwnd, FOCUS, 0, 0) };
+    let Some(Handoff { editor, pin }) = PENDING.take() else {
+        return;
+    };
+    // SAFETY: The source is only compared, never dereferenced. Both HWNDs
+    // belong to this UI thread. SetActiveWindow keeps the transfer local
+    // even if a different application becomes foreground during this call.
+    unsafe {
+        if GetForegroundWindow() == editor && IsWindowVisible(pin) != 0 && IsWindowEnabled(pin) != 0
+        {
+            SetActiveWindow(pin);
+            if GetForegroundWindow() == pin && GetFocus() != pin {
+                SetFocus(pin);
+            }
+        }
     }
 }
 
@@ -113,22 +131,26 @@ pub(crate) fn pin(
     placement: [f64; 4],
     source: &gpui::Window,
 ) -> bool {
+    let Some(RawWindowHandle::Win32(owner)) = HasWindowHandle::window_handle(source)
+        .ok()
+        .map(|h| h.as_raw())
+    else {
+        return false;
+    };
+    let editor = owner.hwnd.get() as HWND;
     let initial = if display == 0 {
         // A PNG editor may be on a secondary display, far from the cursor.
-        let owner = HasWindowHandle::window_handle(source)
-            .ok()
-            .map(|h| h.as_raw());
-        let monitor = match owner {
-            Some(RawWindowHandle::Win32(h)) => view::nearest(h.hwnd.get() as HWND),
-            _ => None,
-        };
-        monitor
+        view::nearest(editor)
             .or_else(Monitor::under_cursor)
             .map(|m| view::center(image, m))
     } else {
         Monitor::from_id(display).map(|m| view::place(image, m, placement))
     };
-    initial.is_some_and(|rect| create(image.clone(), rect))
+    let Some(hwnd) = initial.and_then(|rect| create(image.clone(), rect)) else {
+        return false;
+    };
+    PENDING.set(Some(Handoff { editor, pin: hwnd }));
+    true
 }
 
 pub(crate) fn open_image(image: Picture) -> bool {
@@ -136,16 +158,23 @@ pub(crate) fn open_image(image: Picture) -> bool {
         return false;
     };
     let bounds = view::center(&image, monitor);
-    if !create(image, bounds) {
-        return false;
-    }
-    focus_pending();
-    true
+    create_standalone(image, bounds).is_some()
 }
 
-fn create(image: Picture, [x, y, w, h]: view::Bounds) -> bool {
+// Clipboard and history commands have no editor. Let the initiating command
+// finish, but discard the activation request if focus changed during painting.
+fn create_standalone(image: Picture, bounds: view::Bounds) -> Option<HWND> {
+    // SAFETY: The foreground HWND is an identity token only. No borrowed
+    // data is dereferenced when the pin's UI thread processes the message.
+    let foreground = unsafe { GetForegroundWindow() };
+    let hwnd = create(image, bounds)?;
+    unsafe { PostMessageW(hwnd, FOCUS, 0, foreground as LPARAM) };
+    Some(hwnd)
+}
+
+fn create(image: Picture, [x, y, w, h]: view::Bounds) -> Option<HWND> {
     if image.width() == 0 || image.height() == 0 || w <= 0 || h <= 0 {
-        return false;
+        return None;
     }
     // SAFETY: Static class/procedure, system-owned cursor. No parent/owner:
     // destroying the source editor must not implicitly destroy a pin.
@@ -159,7 +188,7 @@ fn create(image: Picture, [x, y, w, h]: view::Bounds) -> bool {
             ..Default::default()
         };
         if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
-            return false;
+            return None;
         }
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
@@ -176,11 +205,11 @@ fn create(image: Picture, [x, y, w, h]: view::Bounds) -> bool {
             null(),
         );
         if hwnd.is_null() {
-            return false;
+            return None;
         }
         if SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA) == 0 {
             DestroyWindow(hwnd);
-            return false;
+            return None;
         }
         PINS.with_borrow_mut(|pins| {
             pins.push(Rc::new(Pin {
@@ -198,10 +227,9 @@ fn create(image: Picture, [x, y, w, h]: view::Bounds) -> bool {
         UpdateWindow(hwnd);
         if IsWindowVisible(hwnd) == 0 || !lookup(hwnd).is_some_and(|pin| pin.painted.get()) {
             DestroyWindow(hwnd);
-            return false;
+            return None;
         }
-        PENDING.set(hwnd);
-        true
+        Some(hwnd)
     }
 }
 
@@ -210,8 +238,13 @@ impl Pin {
         // SAFETY: A hidden or disabled pin must not steal keyboard focus.
         unsafe {
             if IsWindowVisible(self.hwnd) != 0 && IsWindowEnabled(self.hwnd) != 0 {
-                SetForegroundWindow(self.hwnd);
-                SetFocus(self.hwnd);
+                if GetForegroundWindow() != self.hwnd {
+                    SetForegroundWindow(self.hwnd);
+                }
+                // A denied request must not activate a background pin.
+                if GetForegroundWindow() == self.hwnd && GetFocus() != self.hwnd {
+                    SetFocus(self.hwnd);
+                }
             }
         }
     }
@@ -225,8 +258,11 @@ impl Pin {
     }
 
     fn forget(&self) {
-        if PENDING.get() == self.hwnd {
-            PENDING.set(null_mut());
+        if PENDING
+            .get()
+            .is_some_and(|handoff| handoff.pin == self.hwnd)
+        {
+            PENDING.set(None);
         }
         PINS.with_borrow_mut(|pins| pins.retain(|p| p.hwnd != self.hwnd));
         if !any() {
@@ -322,7 +358,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             return DefWindowProcW(hwnd, msg, wp, lp);
         };
         match msg {
-            FOCUS => pin.focus(),
+            FOCUS if GetForegroundWindow() == lp as HWND => pin.focus(),
             WM_PAINT => pin.paint(),
             WM_CLOSE => pin.close(),
             WM_NCDESTROY => {

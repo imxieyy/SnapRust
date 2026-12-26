@@ -1,17 +1,27 @@
 //! The global table follows the launcher; editor groups come from the
 //! shared bindings table. The reference page has no editable slots.
-use super::{EDITOR, REFERENCE, settings};
+use super::{EDITOR, REFERENCE, TOOLBAR, settings};
 use crate::{
     platform::{keys, windows::Global},
-    ui::editor::bindings,
+    ui::{
+        editor::bindings,
+        toolbar::{Toolbar, ToolbarRow},
+    },
 };
 use windows_sys::Win32::{Foundation::HWND, UI::Controls::IsDlgButtonChecked};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
+    Toolbar,
     Global,
     Editor,
     Reference,
+}
+
+pub(super) struct Entry {
+    pub(super) text: String,
+    // A row can move. The binding slot must stay attached to the tool.
+    pub(super) slot: Option<usize>,
 }
 
 const SECTIONS: &[(&str, &[usize])] = &[
@@ -46,6 +56,10 @@ const REFERENCE_ROWS: &[&str] = &[
     "框选与调整\t选择当前屏幕或整张图\tCtrl+A",
     "框选与调整\t移动 1 / 10 像素\t方向键 / Shift+方向键",
     "框选与调整\t复制选区 / 取消\t回车 / Esc",
+    "工具栏排序\t选择图标 / 移动位置\t右键 / 左右方向键",
+    "工具栏排序\t结束排序\t回车 / Esc",
+    "标注编辑\t删除标注 / 取消选中\tDelete / Esc",
+    "标注编辑\t修改已有文字\t双击文字",
     "文字标注\t确认文字 / 换行\t回车 / Shift+回车",
     "文字标注\t取消当前段落\tEsc",
     "OCR 选字\t复制选中文字\tCtrl+C",
@@ -63,7 +77,9 @@ impl Page {
     pub(super) fn current(hwnd: HWND) -> Self {
         // SAFETY: Called by the dialog thread while the tab buttons exist.
         unsafe {
-            if IsDlgButtonChecked(hwnd, EDITOR) != 0 {
+            if IsDlgButtonChecked(hwnd, TOOLBAR) != 0 {
+                Self::Toolbar
+            } else if IsDlgButtonChecked(hwnd, EDITOR) != 0 {
                 Self::Editor
             } else if IsDlgButtonChecked(hwnd, REFERENCE) != 0 {
                 Self::Reference
@@ -75,6 +91,7 @@ impl Page {
 
     pub(super) fn headings(self) -> [&'static str; 4] {
         match self {
+            Self::Toolbar => ["位置", "工具", "当前快捷键", "默认键"],
             Self::Global => ["分组", "功能", "当前快捷键", "推荐键"],
             Self::Editor => ["分组", "功能", "当前快捷键", "默认键"],
             Self::Reference => ["场景", "操作", "按键或手势", ""],
@@ -85,7 +102,7 @@ impl Page {
         let (groups, offset) = match self {
             Self::Global => (SECTIONS, 0),
             Self::Editor => (bindings::sections(), settings::GLOBAL_COUNT),
-            Self::Reference => (&[][..], 0),
+            Self::Toolbar | Self::Reference => (&[][..], 0),
         };
         groups.iter().flat_map(move |&(name, indices)| {
             indices.iter().map(move |&index| (name, index + offset))
@@ -99,37 +116,62 @@ impl Page {
     // A manually edited preference can shadow an existing global key.
     // Preserve the ability to clear it even though it is not dispatched.
     pub(super) fn shadowed(self, slot: usize, current: &str) -> bool {
-        self == Self::Editor
+        matches!(self, Self::Editor | Self::Toolbar)
             && current.is_empty()
             && !bindings::binding(slot - settings::GLOBAL_COUNT).is_empty()
     }
 
-    pub(super) fn entries(self) -> impl Iterator<Item = String> {
-        let editable = self.rows().map(move |(group, slot)| {
-            let title = settings::title(slot);
-            let value = keys::display(&settings::current(slot));
-            let current = if self.shadowed(slot, &value) {
-                "冲突已停用".to_owned()
-            } else if value.is_empty() {
-                "未设置".to_owned()
-            } else if self == Self::Global && !settings::available(slot) {
-                format!("{value}（不可用）")
-            } else {
-                value
-            };
-            let suggested = if self == Self::Global {
-                settings::recommended(slot)
-            } else {
-                settings::default_chord(slot)
-            };
-            format!("{group}\t{title}\t{current}\t{}", keys::display(suggested))
-        });
-        let reference = if self == Self::Reference {
-            REFERENCE_ROWS
+    fn editable(self, group: &str, title: &str, slot: usize) -> Entry {
+        let value = keys::display(&settings::current(slot));
+        let current = if self.shadowed(slot, &value) {
+            "冲突已停用".to_owned()
+        } else if value.is_empty() {
+            "未设置".to_owned()
+        } else if self == Self::Global && !settings::available(slot) {
+            format!("{value}（不可用）")
         } else {
-            &[]
+            value
         };
-        editable.chain(reference.iter().map(|s| (*s).to_owned()))
+        let suggested = if self == Self::Global {
+            settings::recommended(slot)
+        } else {
+            settings::default_chord(slot)
+        };
+        Entry {
+            text: format!("{group}\t{title}\t{current}\t{}", keys::display(suggested)),
+            slot: Some(slot),
+        }
+    }
+
+    pub(super) fn entries(self) -> Vec<Entry> {
+        match self {
+            Self::Toolbar => Toolbar::Selection
+                .items()
+                .into_iter()
+                .enumerate()
+                .map(|(row, ToolbarRow { label, shortcut })| {
+                    let position = (row + 1).to_string();
+                    match shortcut {
+                        Some(key) => self.editable(&position, label, settings::GLOBAL_COUNT + key),
+                        None => Entry {
+                            text: format!("{position}\t{label}\tEsc\t固定"),
+                            slot: None,
+                        },
+                    }
+                })
+                .collect(),
+            Self::Global | Self::Editor => self
+                .rows()
+                .map(|(group, slot)| self.editable(group, settings::title(slot), slot))
+                .collect(),
+            Self::Reference => REFERENCE_ROWS
+                .iter()
+                .map(|line| Entry {
+                    text: (*line).to_owned(),
+                    slot: None,
+                })
+                .collect(),
+        }
     }
 }
 
@@ -159,7 +201,8 @@ mod tests {
         assert!(
             Page::Reference
                 .entries()
-                .any(|line| line.contains("Ctrl+滚轮"))
+                .iter()
+                .any(|line| line.text.contains("Ctrl+滚轮"))
         );
     }
 }

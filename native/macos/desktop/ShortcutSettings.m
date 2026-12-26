@@ -67,13 +67,14 @@ static NSTextField *SRLabel(NSString *text, NSRect frame, CGFloat size, NSColor 
 static const CGFloat panelWidth = 574;
 static const CGFloat margin = 20;
 typedef NS_ENUM(NSInteger, SRShortcutTab) {
-    SRGlobalTab, SREditorTab, SRReferenceTab
+    SRToolbarTab, SRGlobalTab, SREditorTab, SRReferenceTab
 };
 
 @implementation SRShortcutSettings {
     SRShortcuts *_shortcuts;
     SRSettingsWindow *_window;
     NSSegmentedControl *_groups;
+    NSSegmentedControl *_toolbarKind;
     NSTextField *_hint;
     NSTextField *_status;
     NSScrollView *_scroll;
@@ -90,7 +91,11 @@ typedef NS_ENUM(NSInteger, SRShortcutTab) {
     return self;
 }
 
-- (BOOL)editingLocalKeys { return _groups.selectedSegment == SREditorTab; }
+- (BOOL)editingToolbar { return _groups.selectedSegment == SRToolbarTab; }
+- (BOOL)editingLocalKeys {
+    return _groups.selectedSegment == SREditorTab ||
+        (self.editingToolbar && _toolbarKind.selectedSegment == 0);
+}
 
 - (NSUInteger)rowCount {
     return self.editingLocalKeys ? (NSUInteger)sr_editor_key_count() : _shortcuts.actionTitles.count;
@@ -118,18 +123,23 @@ typedef NS_ENUM(NSInteger, SRShortcutTab) {
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
         backing:NSBackingStoreBuffered defer:NO];
     _window.releasedWhenClosed = NO;
-    _window.title = @"快捷键设置";
+    _window.title = @"设置";
     _window.settings = self;
     _window.delegate = self;
     NSView *root = [[SRSettingsContent alloc] initWithFrame:_window.contentView.bounds];
     _window.contentView = root;
     CGFloat width = panelWidth - 2 * margin;
 
-    _groups = [NSSegmentedControl segmentedControlWithLabels:@[@"全局快捷键", @"截图编辑", @"操作速查"]
+    _groups = [NSSegmentedControl segmentedControlWithLabels:@[@"工具栏顺序", @"全局快捷键", @"截图编辑", @"操作速查"]
         trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(switchGroup:)];
-    _groups.frame = NSMakeRect((panelWidth - 320) / 2, 12, 320, 30);
-    _groups.selectedSegment = SRGlobalTab;
+    _groups.frame = NSMakeRect((panelWidth - 414) / 2, 10, 414, 30);
+    _groups.selectedSegment = SRToolbarTab;
     [root addSubview:_groups];
+    _toolbarKind = [NSSegmentedControl segmentedControlWithLabels:@[@"选区工具栏", @"浮动工具栏"]
+        trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(switchGroup:)];
+    _toolbarKind.frame = NSMakeRect((panelWidth - 216) / 2, 42, 216, 26);
+    _toolbarKind.selectedSegment = 0;
+    [root addSubview:_toolbarKind];
     _hint = SRLabel(@"", NSMakeRect(margin, 47, width, 18), 12, NSColor.secondaryLabelColor);
     _hint.alignment = NSTextAlignmentCenter;
     [root addSubview:_hint];
@@ -178,8 +188,13 @@ typedef NS_ENUM(NSInteger, SRShortcutTab) {
     [self stopRecording];
     _suggest.hidden = _groups.selectedSegment != SRGlobalTab;
     _reset.hidden = _groups.selectedSegment == SRReferenceTab;
-    _reset.title = @"恢复本组默认";
+    _reset.title = self.editingToolbar ? @"恢复本栏默认" : @"恢复本组默认";
+    _reset.toolTip = self.editingToolbar ? @"仅恢复当前工具栏的顺序，保留快捷键" : nil;
+    _toolbarKind.hidden = !self.editingToolbar;
+    _hint.hidden = self.editingToolbar;
     switch (_groups.selectedSegment) {
+        case SRToolbarTab:
+            break;
         case SRGlobalTab:
             _hint.stringValue = @"⌃ Control       ⌥ Option       ⇧ Shift       ⌘ Command";
             break;
@@ -269,11 +284,55 @@ typedef NS_ENUM(NSInteger, SRShortcutTab) {
     }
 }
 
+- (void)addToolbarRows:(SRShortcutList *)list {
+    BOOL launcher = !self.editingLocalKeys;
+    [list addSection:@"工具栏从左到右" hint:launcher ? @"点按键位修改全局快捷键" : @"点按键位修改截图编辑快捷键"];
+    int count = sr_toolbar_load(launcher);
+    for (int row = 0; row < count; ++row) {
+        SRToolbarItem item = sr_toolbar_item(row);
+        NSString *title = SRString(item.title);
+        BOOL editable = item.shortcut >= 0 && (NSUInteger)item.shortcut < self.rowCount;
+        NSImage *icon = editable ? [self iconAtIndex:item.shortcut] :
+            [NSImage imageWithSystemSymbolName:launcher ? @"gearshape" : @"xmark" accessibilityDescription:title];
+        NSString *binding = editable ? [self bindingAtIndex:item.shortcut] : launcher ? @"—" : @"Esc";
+        [list addToolbarItem:row count:count title:title icon:icon
+                    shortcut:editable ? item.shortcut : -1 binding:binding target:self];
+    }
+}
+
+- (void)applyMove:(SRToolbarMove)move row:(NSInteger)row {
+    [self stopRecording];
+    SRToolbarResult result = sr_toolbar_move(!self.editingLocalKeys, (int32_t)row, move);
+    if (result.error) {
+        // Other windows may have changed this row. Copy the borrowed error
+        // before reloading the current positions through the same bridge.
+        NSString *message = SRString(result.error);
+        [self reloadRowsAtOffset:NSMinY(_scroll.contentView.bounds)];
+        [self showStatus:message error:YES];
+        return;
+    }
+    [self bindingsChanged:move == SRToolbarReset ? @"已恢复本栏默认顺序，快捷键保持不变。" : @"工具栏顺序已保存。"];
+    for (NSView *view in _scroll.documentView.subviews) {
+        if ([view isKindOfClass:NSSegmentedControl.class] && view.tag == result.row) {
+            [view scrollRectToVisible:view.bounds];
+            break;
+        }
+    }
+}
+
+- (void)moveToolbarItem:(NSSegmentedControl *)control {
+    NSInteger segment = control.selectedSegment;
+    if (!self.editingToolbar || segment < SRToolbarFirst || segment > SRToolbarLast ||
+        ![control isEnabledForSegment:segment]) return;
+    [self applyMove:(SRToolbarMove)segment row:control.tag];
+}
+
 - (void)reloadRowsAtOffset:(CGFloat)offset {
     NSRect bounds = NSMakeRect(0, 0, _scroll.contentSize.width, 0);
     SRShortcutList *list = [[SRShortcutList alloc] initWithFrame:bounds];
     _suggest.enabled = NO;
     switch (_groups.selectedSegment) {
+        case SRToolbarTab: [self addToolbarRows:list]; break;
         case SRGlobalTab: [self addGlobalRows:list]; break;
         case SREditorTab: [self addEditorRows:list]; break;
         case SRReferenceTab: [list addReferenceRows]; break;
@@ -292,6 +351,10 @@ typedef NS_ENUM(NSInteger, SRShortcutTab) {
 }
 
 - (void)windowDidResignKey:(NSNotification *)note { [self stopRecording]; }
+- (void)windowDidBecomeKey:(NSNotification *)note {
+    // A toolbar can also be rearranged directly while settings is inactive.
+    if (self.editingToolbar) [self reloadRowsAtOffset:NSMinY(_scroll.contentView.bounds)];
+}
 - (void)windowWillClose:(NSNotification *)note { [self stopRecording]; }
 
 - (void)stopRecording {
@@ -301,7 +364,9 @@ typedef NS_ENUM(NSInteger, SRShortcutTab) {
         _recordingButton.bezelColor = nil;
         _recordingButton = nil;
     }
-    if (_groups.selectedSegment == SRReferenceTab) {
+    if (self.editingToolbar) {
+        [self showStatus:@"点按键位录制，Delete 清除。调整顺序只影响当前工具栏。" error:NO];
+    } else if (_groups.selectedSegment == SRReferenceTab) {
         [self showStatus:@"⌃ Control      ⌥ Option      ⇧ Shift      ⌘ Command" error:NO];
     } else if (self.editingLocalKeys) {
         [self showStatus:@"点按键位录制，× 清除绑定。滚动查看更多操作。" error:NO];
@@ -454,6 +519,10 @@ typedef NS_ENUM(NSInteger, SRShortcutTab) {
 
 - (void)resetGroup:(id)sender {
     if (_groups.selectedSegment == SRReferenceTab) return;
+    if (self.editingToolbar) {
+        [self applyMove:SRToolbarReset row:0];
+        return;
+    }
     [self stopRecording];
     // Check every default first. A conflict must leave the entire group intact.
     for (NSUInteger i = 0; i < self.rowCount; ++i) {

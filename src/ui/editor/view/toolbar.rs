@@ -3,13 +3,14 @@
 
 use super::{ACCENT, Action, Editor, LABEL, SCREEN_MARGIN, Tool, Viewport, WHITE, hud};
 use crate::{
-    events::RecognitionKind,
     platform::keys::primary_label,
-    ui::editor::bindings,
-    ui::{Icon, ToolButton},
+    ui::{
+        editor::bindings,
+        toolbar::{Edit, Order, selection::*},
+    },
 };
 use gpui::{
-    Bounds, Context, Div, ElementId, MouseButton, Stateful, div, prelude::*, px, rgb, rgba,
+    Bounds, Context, Div, ElementId, MouseButton, Stateful, Window, div, prelude::*, px, rgb, rgba,
 };
 
 const BAR_HEIGHT: f32 = 38.;
@@ -23,64 +24,55 @@ const DIVIDER_WIDTH: f32 = 1.;
 const COLORS: [u32; 6] = [0xff5147, 0xffc439, 0x27d39b, 0x388aff, 0xffffff, 0x171d2b];
 const WIDTHS: [f32; 4] = [1.5, 3., 5., 8.];
 
-type Button = ToolButton<Action>;
-
 struct ToolRow {
-    buttons: &'static [Button],
-    divider_before: &'static [Action],
-    first_id: usize,
+    count: usize,
+    divider_before: &'static [usize],
 }
 
-// Keep one definition per tool so both layouts share actions, icons and hints.
-const SELECT: Button = Button::new(Action::Tool(Tool::Select), Icon::Move, "移动选区");
-const RECT: Button = Button::new(Action::Tool(Tool::Rectangle), Icon::Rectangle, "矩形");
-const ELLIPSE: Button = Button::new(Action::Tool(Tool::Ellipse), Icon::Ellipse, "椭圆");
-const ARROW: Button = Button::new(Action::Tool(Tool::Arrow), Icon::Arrow, "箭头");
-const BRUSH: Button = Button::new(Action::Tool(Tool::Brush), Icon::Brush, "画笔");
-const TEXT: Button = Button::new(Action::Tool(Tool::Text), Icon::AnnotateText, "文字标注");
-const MOSAIC: Button = Button::new(Action::Tool(Tool::Mosaic), Icon::Mosaic, "马赛克");
-const COVER: Button = Button::new(Action::Tool(Tool::Cover), Icon::Cover, "实色遮盖");
-const OCR: Button = Button::new(
-    Action::Recognize(RecognitionKind::Text),
-    Icon::Ocr,
-    "识别文字",
-);
-const QR: Button = Button::new(
-    Action::Recognize(RecognitionKind::Qr),
-    Icon::Qr,
-    "读取二维码",
-);
-const SCROLL: Button = Button::new(Action::Scroll, Icon::Scroll, "长截图");
-const UNDO: Button = Button::new(Action::Undo, Icon::Undo, "撤销");
-const REDO: Button = Button::new(Action::Redo, Icon::Redo, "重做");
-const PIN: Button = Button::new(Action::Pin, Icon::Pin, "贴到桌面");
-const SAVE: Button = Button::new(Action::Save, Icon::Save, "保存 PNG");
-const COPY: Button = Button::new(Action::Copy, Icon::Copy, "复制");
-const CLOSE: Button = Button::new(Action::Close, Icon::Close, "取消");
-const MORE: Button = Button::new(Action::More, Icon::More, "更多工具");
+const PRIMARY_COUNT: usize = 11;
 
+// Dividers belong to fixed slots. Moving a button never changes the bar width.
 const FULL: ToolRow = ToolRow {
-    buttons: &[
-        PIN, COPY, SAVE, RECT, ELLIPSE, BRUSH, TEXT, ARROW, OCR, MOSAIC, SELECT, COVER, QR, SCROLL,
-        UNDO, REDO, CLOSE,
-    ],
-    divider_before: &[RECT.action, COVER.action, UNDO.action],
-    first_id: 0,
+    count: BUTTONS.len(),
+    divider_before: &[3, 11, 14],
 };
-
-// Keep the first eleven actions in the same positions when the row collapses.
 const PRIMARY: ToolRow = ToolRow {
-    buttons: &[
-        PIN, COPY, SAVE, RECT, ELLIPSE, BRUSH, TEXT, ARROW, OCR, MOSAIC, SELECT, MORE,
-    ],
-    divider_before: &[RECT.action],
-    first_id: 0,
+    count: PRIMARY_COUNT + 1,
+    divider_before: &[3],
 };
 const EXTRA: ToolRow = ToolRow {
-    buttons: &[COVER, QR, SCROLL, UNDO, REDO, CLOSE],
-    divider_before: &[UNDO.action, CLOSE.action],
-    first_id: PRIMARY.buttons.len(),
+    count: BUTTONS.len() - PRIMARY_COUNT,
+    divider_before: &[3, 5],
 };
+
+fn button_rows(order: &Order, compact: bool) -> (Vec<Button>, Vec<Button>) {
+    let mut buttons = order.buttons(BUTTONS);
+    if !compact {
+        return (buttons, vec![]);
+    }
+    // Show the actual full order while arranging, including the second row.
+    // Normal compact use reserves space for all five direct actions.
+    let extra = if order.editing() {
+        buttons.split_off(PRIMARY_COUNT)
+    } else {
+        let mut free = PRIMARY_COUNT - DIRECT.len();
+        let mut extra = Vec::new();
+        buttons.retain(|button| {
+            if DIRECT.contains(button) {
+                return true;
+            }
+            if free > 0 {
+                free -= 1;
+                return true;
+            }
+            extra.push(*button);
+            false
+        });
+        extra
+    };
+    buttons.push(MORE);
+    (buttons, extra)
+}
 
 impl ToolRow {
     fn fixed_width(&self) -> f32 {
@@ -89,29 +81,15 @@ impl ToolRow {
     }
     fn main(screen_width: f32) -> &'static Self {
         // Only collapse when displaying every tool would shrink hit areas below 28pt.
-        if screen_width >= FULL.fixed_width() + 28. * FULL.buttons.len() as f32 + 2. * SCREEN_MARGIN
-        {
+        if screen_width >= FULL.fixed_width() + 28. * FULL.count as f32 + 2. * SCREEN_MARGIN {
             &FULL
         } else {
             &PRIMARY
         }
     }
     fn has_more(&self) -> bool {
-        self.buttons
-            .iter()
-            .any(|button| button.action == Action::More)
+        self.count == PRIMARY.count
     }
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn icon_for_action(action: Action) -> Option<Icon> {
-    if action == Action::Pick {
-        return Some(Icon::ColorPicker);
-    }
-    FULL.buttons
-        .iter()
-        .find(|button| button.action == action)
-        .map(|button| button.icon)
 }
 
 fn tooltip(button: &Button) -> String {
@@ -154,7 +132,7 @@ impl Placement {
         let screen = viewport.size;
         let row = ToolRow::main(screen.width);
         let fixed = row.fixed_width();
-        let count = row.buttons.len() as f32;
+        let count = row.count as f32;
         let cell = ((screen.width - fixed - 2. * SCREEN_MARGIN) / count).clamp(20., 32.);
         let width = cell * count + fixed;
         let left = viewport.floating_x(bounds.right() - width, width);
@@ -190,19 +168,26 @@ impl Editor {
         &self,
         bounds: Bounds<f32>,
         viewport: &Viewport,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let show_options =
-            self.reader.is_none() && !matches!(self.tool, Tool::Select | Tool::Cover);
+        let arranging = self.toolbar_order.editing();
+        let show_options = !arranging
+            && self.reader.is_none()
+            && !matches!(self.style_tool(), Tool::Select | Tool::Cover);
         let main = ToolRow::main(viewport.size.width);
-        let expanded = self.more && main.has_more();
-        let height = if expanded {
+        let (buttons, extra) = button_rows(&self.toolbar_order, main.has_more());
+        let expanded = (self.more || arranging) && main.has_more();
+        let mut height = if expanded {
             BAR_HEIGHT * 2. + ROW_GAP
         } else if show_options {
             BAR_HEIGHT + PANEL_HEIGHT + ROW_GAP
         } else {
             BAR_HEIGHT
         };
+        if arranging {
+            height += PANEL_HEIGHT + ROW_GAP;
+        }
         let mut placement = Placement::for_selection(bounds, viewport, height);
         // Tall crops leave the toolbar inside the image. Prefer the top edge
         // when the native text view has room to grow below it.
@@ -214,6 +199,16 @@ impl Editor {
             placement.top = SCREEN_MARGIN;
             placement.tooltip_top = height + 6.;
         }
+        let active = if self.reader.is_some() {
+            OCR.action
+        } else {
+            Action::Tool(self.style_tool())
+        };
+        let show_more = expanded || extra.iter().any(|b| b.action == active);
+        let selected = |b: &Button| match self.toolbar_order.selected() {
+            Some(icon) => b.icon == icon,
+            None => b.action == active || (b.action == Action::More && show_more),
+        };
         let mut layer = div()
             .absolute()
             .top(px(placement.top))
@@ -222,34 +217,78 @@ impl Editor {
             .flex_col()
             .items_end()
             .gap(px(ROW_GAP))
-            .child(self.tool_row(main, placement.cell, cx));
+            .child(self.tool_row(main, &buttons, selected, placement.cell, cx));
         if expanded {
-            layer = layer.child(self.tool_row(&EXTRA, placement.cell, cx));
+            layer = layer.child(self.tool_row(&EXTRA, &extra, selected, placement.cell, cx));
         } else if show_options {
-            layer = layer.child(self.stroke_options(cx));
+            layer = layer.child(self.stroke_options(window, cx));
         }
-        if let Some(action) = self.tooltip
-            && let Some(button) = main
-                .buttons
+        if let Some(icon) = self.toolbar_order.selected() {
+            layer = layer.child(
+                hud()
+                    .h(px(PANEL_HEIGHT))
+                    .px(px(6.))
+                    .gap(px(8.))
+                    .cursor_default()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .child(icon.element(WHITE, 16.))
+                    .child("排序")
+                    .child(self.toolbar_order.controls(cx, Self::arrange)),
+            );
+        }
+        let tip = if arranging && self.toolbar_order.unsaved() {
+            Some("顺序仅本次有效，请检查设置目录权限后重试".to_owned())
+        } else if let Some(action) = self.tooltip
+            && let Some(button) = buttons
                 .iter()
-                .chain(EXTRA.buttons.iter().filter(|_| expanded))
+                .chain(extra.iter().filter(|_| expanded))
                 .find(|button| button.action == action)
         {
+            Some(if arranging {
+                if action == Action::More {
+                    "完成排序".to_owned()
+                } else {
+                    format!("移至「{}」位置", button.label)
+                }
+            } else {
+                let mut label = if self.reader.is_some() && action == Action::Copy {
+                    concat!("复制所选文字  ", primary_label!("C")).to_owned()
+                } else {
+                    self.tool_label(button)
+                };
+                if action != Action::More {
+                    label.push_str(" · 右键排序");
+                }
+                label
+            })
+        } else {
+            None
+        };
+        if let Some(tip) = tip {
             layer = layer.child(
                 hud()
                     .absolute()
                     .right_0()
+                    .max_w(px(main.fixed_width() + placement.cell * main.count as f32))
                     .top(px(placement.tooltip_top))
                     .px(px(11.))
                     .py(px(5.))
-                    .child(if self.reader.is_some() && button.action == Action::Copy {
-                        concat!("复制所选文字  ", primary_label!("C")).to_owned()
-                    } else {
-                        self.tool_label(button)
-                    }),
+                    .child(div().truncate().child(tip)),
             );
         }
         layer
+    }
+
+    pub(in crate::ui::editor) fn arrange(
+        &mut self,
+        edit: Edit,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toolbar_order.edit(edit);
+        self.tooltip = None;
+        cx.notify();
     }
 
     fn tool_label(&self, button: &Button) -> String {
@@ -270,21 +309,36 @@ impl Editor {
         {
             return reason.to_owned();
         }
-        tooltip(button)
+        let mut label = tooltip(button);
+        if button.action == SELECT.action {
+            label.push_str(" · Delete 删除");
+        } else if button.action == TEXT.action {
+            label.push_str(" · 双击文字修改");
+        }
+        label
     }
 
-    fn tool_row(&self, row: &ToolRow, cell: f32, cx: &Context<Self>) -> Div {
+    fn tool_row(
+        &self,
+        row: &ToolRow,
+        buttons: &[Button],
+        selected: impl Fn(&Button) -> bool,
+        cell: f32,
+        cx: &Context<Self>,
+    ) -> Div {
+        debug_assert_eq!(buttons.len(), row.count);
         let mut bar = hud()
             .h(px(BAR_HEIGHT))
             .px(px(BAR_PADDING))
             .cursor_default()
             // Prevent button presses from starting a new selection under the bar.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        for (index, button) in row.buttons.iter().copied().enumerate() {
-            if row.divider_before.contains(&button.action) {
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+        for (index, button) in buttons.iter().copied().enumerate() {
+            if row.divider_before.contains(&index) {
                 bar = bar.child(divider());
             }
-            bar = bar.child(self.tool_button(button, row.first_id + index, cell, cx));
+            bar = bar.child(self.tool_button(button, selected(&button), cell, cx));
         }
         bar
     }
@@ -292,19 +346,12 @@ impl Editor {
     fn tool_button(
         &self,
         button: Button,
-        id: usize,
+        selected: bool,
         cell: f32,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let Button { action, icon, .. } = button;
-        // OCR temporarily takes over from the last drawing tool, including Cover.
-        let active = if self.reader.is_some() {
-            OCR.action
-        } else {
-            Action::Tool(self.tool)
-        };
-        let selected =
-            action == active || (action == Action::More && (self.more || active == COVER.action));
+        let arranging = self.toolbar_order.editing();
         let unavailable = (action == Action::Scroll)
             .then(|| self.scroll_unavailable())
             .flatten();
@@ -314,7 +361,7 @@ impl Editor {
                 && !self.annotations.can_undo()
                 && self.pending_text.is_none())
             || (action == Action::Redo && !self.annotations.can_redo());
-        let color = if disabled {
+        let color = if disabled && !arranging {
             0x86888E
         } else if action == Action::Copy {
             WHITE
@@ -327,7 +374,8 @@ impl Editor {
             0xFFFFFF32
         };
         div()
-            .id(("tool", id))
+            .id(icon.id())
+            .debug_selector(|| icon.id().to_owned())
             .flex_none()
             .flex()
             .items_center()
@@ -340,8 +388,30 @@ impl Editor {
             .rounded(px(6.))
             .aria_label(self.tool_label(&button))
             .when(selected, |b| b.bg(rgba(0xFFFFFF22)))
-            .when(action == Action::Copy, |b| b.bg(rgb(ACCENT)))
+            .when(
+                if arranging {
+                    selected
+                } else {
+                    action == Action::Copy
+                },
+                |b| b.bg(rgb(ACCENT)),
+            )
             .hover(|s| s.bg(rgba(hover)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |editor, _, window, cx| {
+                    cx.stop_propagation();
+                    if action == Action::More || editor.mark_drag.is_some() {
+                        return;
+                    }
+                    if editor.pending_text.is_some() {
+                        editor.commit_text(None, window);
+                    }
+                    editor.toolbar_order.select(icon);
+                    editor.tooltip = None;
+                    cx.notify();
+                }),
+            )
             .on_hover(cx.listener(move |editor, over: &bool, _, cx| {
                 if *over {
                     editor.tooltip = Some(action);
@@ -352,23 +422,31 @@ impl Editor {
             }))
             .on_click(cx.listener(move |editor, _, window, cx| {
                 cx.stop_propagation();
-                if !disabled {
+                if editor.toolbar_order.editing() {
+                    let edit = if action == Action::More {
+                        Edit::Done
+                    } else {
+                        Edit::Place(icon)
+                    };
+                    editor.arrange(edit, window, cx);
+                } else if !disabled {
                     editor.action(action, window, cx);
                 }
             }))
             .child(icon.element(color, 16.))
     }
 
-    fn stroke_options(&self, cx: &Context<Self>) -> Div {
+    fn stroke_options(&self, window: &Window, cx: &Context<Self>) -> Div {
         let mut panel = hud()
             .px(px(8.))
             .h(px(PANEL_HEIGHT))
             .gap(px(6.))
             .cursor_default()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        if self.tool != Tool::Mosaic {
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+        if self.style_tool() != Tool::Mosaic {
             for (index, color) in COLORS.into_iter().enumerate() {
-                let border = if color == self.color {
+                let border = if color == self.style_color() {
                     0xffffffff
                 } else {
                     0xffffff40
@@ -384,12 +462,13 @@ impl Editor {
             }
             panel = panel.child(divider());
         }
+        let active_width = self.style_width(window);
         for (index, width) in WIDTHS.into_iter().enumerate() {
             panel = panel.child(
                 Self::option(("width", index), Action::Width(width), cx)
                     .size(px(24.))
                     .rounded(px(5.))
-                    .when(self.width == width, |b| b.bg(rgb(ACCENT)))
+                    .when((active_width - width).abs() < 0.01, |b| b.bg(rgb(ACCENT)))
                     .child(
                         div()
                             .size(px(2. * width + 1.))
@@ -421,6 +500,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{events::RecognitionKind, ui::Icon};
     use gpui::{point, size};
 
     #[test]
@@ -438,15 +518,18 @@ mod tests {
             (Action::Tool(Tool::Mosaic), Icon::Mosaic),
             (Action::Tool(Tool::Select), Icon::Move),
         ];
-        for row in [&FULL, &PRIMARY] {
-            for (button, pair) in row.buttons[..expected.len()].iter().zip(expected) {
+        let order = Order::selection();
+        let (full, _) = button_rows(&order, false);
+        let (primary, extra) = button_rows(&order, true);
+        for row in [&full, &primary] {
+            for (button, pair) in row[..expected.len()].iter().zip(expected) {
                 assert_eq!((button.action, button.icon), pair);
                 assert!(!button.label.is_empty());
             }
         }
-        assert_eq!(&PRIMARY.buttons[expected.len()..], &[MORE]);
-        assert_eq!(&FULL.buttons[expected.len()..], EXTRA.buttons);
-        assert_eq!(EXTRA.buttons, &[COVER, QR, SCROLL, UNDO, REDO, CLOSE]);
+        assert_eq!(&primary[expected.len()..], &[MORE]);
+        assert_eq!(&full[expected.len()..], extra);
+        assert_eq!(extra, [COVER, QR, SCROLL, UNDO, REDO, CLOSE]);
     }
 
     #[test]
@@ -461,7 +544,7 @@ mod tests {
             screen.size.width = width;
             let bar = Placement::for_selection(bounds, &screen, BAR_HEIGHT);
             let row = ToolRow::main(width);
-            let bar_width = row.fixed_width() + row.buttons.len() as f32 * bar.cell;
+            let bar_width = row.fixed_width() + row.count as f32 * bar.cell;
             assert!(bar.left >= 6. && bar.left + bar_width <= width - 6. + 0.01);
         }
         screen.size.height = 540.;
@@ -490,28 +573,35 @@ mod tests {
     fn full_row_exposes_every_tool_once_and_narrow_layout_keeps_access() {
         assert!(!ToolRow::main(1120.).has_more());
         assert!(ToolRow::main(400.).has_more());
-        for button in FULL.buttons {
+        let mut order = Order::selection();
+        order.select(PIN.icon);
+        order.edit(Edit::Place(CLOSE.icon));
+        order.select(REDO.icon);
+        order.edit(Edit::Place(COPY.icon));
+        let (full, _) = button_rows(&order, false);
+        assert_eq!(full.last(), Some(&PIN));
+        assert_eq!(full.first(), Some(&REDO));
+        order.select(PIN.icon);
+        let (sorting, overflow) = button_rows(&order, true);
+        assert_eq!(&sorting[..PRIMARY_COUNT], &full[..PRIMARY_COUNT]);
+        assert_eq!(overflow, &full[PRIMARY_COUNT..]);
+        order.dismiss();
+        let (primary, extra) = button_rows(&order, true);
+        assert!(DIRECT.iter().all(|b| primary.contains(b)));
+        assert_eq!(primary.last(), Some(&MORE));
+        assert_eq!(primary.first(), Some(&REDO));
+        for button in BUTTONS {
             assert_eq!(
-                PRIMARY
-                    .buttons
+                primary
                     .iter()
-                    .chain(EXTRA.buttons)
+                    .chain(extra.iter())
                     .filter(|b| b.action == button.action)
                     .count(),
                 1
             );
-            assert_eq!(
-                FULL.buttons
-                    .iter()
-                    .filter(|b| b.action == button.action)
-                    .count(),
-                1
-            );
+            assert_eq!(full.iter().filter(|b| b.action == button.action).count(), 1);
         }
-        assert_eq!(
-            FULL.buttons.len() + 1,
-            PRIMARY.buttons.len() + EXTRA.buttons.len()
-        );
+        assert_eq!(BUTTONS.len() + 1, primary.len() + extra.len());
     }
 
     #[test]

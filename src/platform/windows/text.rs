@@ -50,8 +50,10 @@ fn owner(window: &Window) -> Option<HWND> {
     }
 }
 
-fn begin(window: &Window, session: SessionId, frame: [f64; 4], size: f64, rgb: u32) {
-    if !owner(window).is_some_and(|hwnd| install(hwnd, session, frame, size, rgb, events::reply)) {
+fn begin(window: &Window, session: SessionId, frame: [f64; 4], size: f64, rgb: u32, initial: &str) {
+    if !owner(window)
+        .is_some_and(|hwnd| install(hwnd, session, frame, size, rgb, initial, events::reply))
+    {
         events::reply(session, EditorReply::Dialog(DialogResult::Cancelled));
     }
 }
@@ -88,6 +90,7 @@ struct Field {
     available: [i32; 4],
     face: Face,
     color: u32,
+    initial: Cell<Vec<u16>>,
     composing: Cell<bool>,
     outcome: Cell<Option<Outcome>>,
     reply: fn(SessionId, EditorReply),
@@ -110,12 +113,26 @@ pub(crate) fn commit_test_line() {
     }
 }
 
+// Marks use LF. A multiline EDIT needs CRLF and counts caret offsets in
+// UTF-16 code units. An empty vector means a new, already empty field.
+fn edit_text(initial: &str) -> Vec<u16> {
+    if initial.is_empty() {
+        return Vec::new();
+    }
+    initial
+        .replace('\n', "\r\n")
+        .encode_utf16()
+        .chain([0])
+        .collect()
+}
+
 fn install(
     owner: HWND,
     session: SessionId,
     frame: [f64; 4],
     size: f64,
     rgb: u32,
+    initial: &str,
     reply: fn(SessionId, EditorReply),
 ) -> bool {
     if active().is_some() || !frame.into_iter().all(f64::is_finite) {
@@ -149,6 +166,7 @@ fn install(
             face,
             reply,
             color: u32::from_le_bytes([r, g, b, 0]),
+            initial: Cell::new(edit_text(initial)),
             composing: Cell::new(false),
             outcome: Cell::new(None),
             panel: Cell::new(null_mut()),
@@ -248,6 +266,16 @@ impl Field {
                 (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize,
                 0,
             );
+            // This generation owns the copied text until the deferred BEGIN.
+            // SetWindowTextW copies it synchronously on the owner thread.
+            let initial = self.initial.take();
+            if !initial.is_empty() {
+                if SetWindowTextW(edit, initial.as_ptr()) == 0 {
+                    return false;
+                }
+                let end = initial.len() - 1;
+                SendMessageW(edit, EM_SETSEL, end, end as LPARAM);
+            }
             self.fit();
             ShowWindow(panel, SW_SHOW);
             SetFocus(edit);

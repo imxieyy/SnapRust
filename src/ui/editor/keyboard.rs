@@ -1,7 +1,7 @@
 //! Translate key presses into the same actions used by the toolbar.
 //! Moving a selection is a gesture, so it does not dismiss the tool palette.
 use super::{Action, Editor, StartMode, bindings};
-use crate::{platform::keys, selection};
+use crate::{platform::keys, selection, ui::toolbar::Edit};
 use gpui::{Context, KeyDownEvent, Window};
 
 impl Editor {
@@ -17,6 +17,35 @@ impl Editor {
         }
         let stroke = &event.keystroke;
         let modifiers = stroke.modifiers;
+        if self.toolbar_order.editing() {
+            cx.stop_propagation();
+            if let Some(edit) = Edit::from_key(event) {
+                self.arrange(edit, window, cx);
+            } else if stroke.key == "w" && keys::primary_only(modifiers) {
+                self.action(Action::Close, window, cx);
+            }
+            return;
+        }
+        if stroke.key == "escape" && self.selected_mark.is_some() {
+            cx.stop_propagation();
+            if !event.is_held {
+                self.cancel_mark_selection();
+                cx.notify();
+            }
+            return;
+        }
+        if self.selected_mark.is_some()
+            && self.can_edit()
+            && !modifiers.modified()
+            && matches!(stroke.key.as_str(), "delete" | "backspace")
+        {
+            cx.stop_propagation();
+            if !event.is_held {
+                self.remove_selected();
+                cx.notify();
+            }
+            return;
+        }
         if self.review.is_some()
             && stroke.key == "space"
             && !modifiers.modified()
@@ -53,8 +82,12 @@ impl Editor {
             && let Some(crop) = self.crop
             && let Some((dx, dy)) = arrow_delta(&stroke.key, modifiers.shift)
         {
-            self.crop = Some(selection::translate(crop, dx, dy, self.size()));
-            self.finish_crop_change();
+            if let Some(index) = self.selected_mark {
+                self.move_selected(index, (dx, dy), crop);
+            } else {
+                self.crop = Some(selection::translate(crop, dx, dy, self.size()));
+                self.finish_crop_change();
+            }
             cx.notify();
             return;
         }
