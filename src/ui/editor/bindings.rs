@@ -20,13 +20,13 @@ struct CommandKey {
 impl CommandKey {
     const fn new(
         id: &'static str,
-        _title: &'static str,
+        title: &'static str,
         default: &'static str,
         action: Action,
     ) -> Self {
         Self {
             id,
-            title: _title,
+            title,
             default,
             action,
         }
@@ -44,7 +44,7 @@ const COMMANDS: &[CommandKey] = &[
     CommandKey::new("cover", "实色遮盖", "x", Action::Tool(Tool::Cover)),
     CommandKey::new(
         "ocr",
-        "识别文字",
+        "OCR 识别文字",
         "o",
         Action::Recognize(RecognitionKind::Text),
     ),
@@ -54,13 +54,8 @@ const COMMANDS: &[CommandKey] = &[
         "q",
         Action::Recognize(RecognitionKind::Qr),
     ),
-    CommandKey::new(
-        "redact",
-        "遮盖敏感信息",
-        "",
-        Action::Recognize(RecognitionKind::Sensitive),
-    ),
-    CommandKey::new("pick_color", "复制色值", "c", Action::Pick),
+    CommandKey::new("scroll", "长截图", "l", Action::Scroll),
+    CommandKey::new("pick_color", "取色并复制", "i", Action::Pick),
     CommandKey::new("pin", "贴到桌面", "p", Action::Pin),
     CommandKey::new("save", "保存 PNG", keys::SAVE, Action::Save),
     CommandKey::new("copy", "复制图片", keys::COPY, Action::Copy),
@@ -69,6 +64,21 @@ const COMMANDS: &[CommandKey] = &[
 ];
 
 pub(crate) const COUNT: usize = COMMANDS.len();
+
+// Presentation order only. The wire format and native callbacks continue
+// to use COMMANDS indices. Store preferences by command ID on both platforms.
+pub(crate) fn sections() -> &'static [(&'static str, &'static [usize])] {
+    &[
+        ("常用操作", &[12, 14, 13, 8, 10]),
+        ("标注工具", &[1, 2, 4, 5, 3, 6, 7]),
+        ("选区与编辑", &[0, 11, 9, 15, 16]),
+    ]
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn icon(index: usize) -> Option<crate::ui::Icon> {
+    super::view::toolbar::icon_for_action(COMMANDS.get(index)?.action)
+}
 
 #[cfg(windows)]
 pub(crate) fn ids() -> impl Iterator<Item = &'static str> {
@@ -83,26 +93,44 @@ pub(crate) fn default_binding(index: usize) -> &'static str {
     COMMANDS.get(index).map_or("", |command| command.default)
 }
 
-// An empty string is an explicit unbinding. A missing preference uses the
-// default. Load every row before checking duplicates to allow swapped keys.
+// Empty strings explicitly disable a binding. A missing preference inherits
+// the default only if no other command has already claimed that key.
 struct Bindings {
     chords: [String; COUNT],
+    inherited: [bool; COUNT],
 }
 
 impl Bindings {
     fn load(read: impl Fn(&str) -> Option<String>) -> Self {
-        let mut chords: [String; COUNT] = std::array::from_fn(|index| {
-            let command = &COMMANDS[index];
-            read(command.id)
-                .filter(|chord| validate(chord).is_ok())
-                .unwrap_or_else(|| command.default.to_owned())
-        });
-        for index in 0..COUNT {
-            if chords[..index].contains(&chords[index]) {
-                chords[index].clear();
+        // Load overrides first. A new default (such as L for scrolling) must
+        // never take a key the user previously assigned to a later command.
+        let mut chords = std::array::from_fn(|_| String::new());
+        let mut inherited = [false; COUNT];
+        for (index, command) in COMMANDS.iter().enumerate() {
+            if let Some(chord) = read(command.id).filter(|s| validate(s).is_ok()) {
+                if !chords[..index].contains(&chord) {
+                    chords[index] = chord;
+                }
+            } else {
+                inherited[index] = true;
             }
         }
-        Self { chords }
+        let mut bindings = Self { chords, inherited };
+        bindings.fill_available_defaults();
+        bindings
+    }
+
+    // When a user releases an old override, a displaced default becomes
+    // available immediately. Explicitly cleared shortcuts remain off.
+    fn fill_available_defaults(&mut self) {
+        for (index, command) in COMMANDS.iter().enumerate() {
+            if self.inherited[index]
+                && self.chords[index].is_empty()
+                && !self.chords.iter().any(|s| s == command.default)
+            {
+                self.chords[index] = command.default.to_owned();
+            }
+        }
     }
 
     fn set(&mut self, index: usize, chord: &str, globals: &[String]) -> Result<(), String> {
@@ -121,6 +149,8 @@ impl Bindings {
             }
         }
         self.chords[index] = chord.to_owned();
+        self.inherited[index] = chord == COMMANDS[index].default;
+        self.fill_available_defaults();
         Ok(())
     }
 
@@ -154,7 +184,10 @@ pub(crate) fn binding(index: usize) -> String {
 #[cfg(target_os = "macos")]
 pub(crate) fn apply_snapshot(chords: [String; COUNT]) {
     if chords.iter().all(|chord| validate(chord).is_ok()) {
-        BINDINGS.set(Bindings { chords });
+        BINDINGS.set(Bindings {
+            chords,
+            inherited: [false; COUNT],
+        });
     }
 }
 
@@ -199,6 +232,10 @@ pub(crate) fn reset() {
 pub(crate) fn validate(chord: &str) -> Result<(), &'static str> {
     if chord.is_empty() {
         return Ok(());
+    }
+    #[cfg(windows)]
+    if chord == "alt-f4" {
+        return Err("Alt+F4 用于关闭窗口，请换一个。");
     }
     if matches!(chord, keys::CLOSE | keys::SELECT_ALL | keys::REDO_ALIAS) {
         return Err("该组合是编辑器保留的快捷键，请更换。");
@@ -266,6 +303,84 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn settings_cover_all_commands_once_in_toolbar_order() {
+        let rows = sections()
+            .iter()
+            .flat_map(|(_, rows)| rows.iter().copied())
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), COUNT);
+        for i in 0..COUNT {
+            assert!(rows.contains(&i));
+        }
+        assert_eq!(
+            sections()[0]
+                .1
+                .iter()
+                .map(|&i| COMMANDS[i].id)
+                .collect::<Vec<_>>(),
+            ["pin", "copy", "save", "ocr", "scroll"]
+        );
+        assert_eq!(
+            sections()[1]
+                .1
+                .iter()
+                .map(|&i| COMMANDS[i].id)
+                .collect::<Vec<_>>(),
+            [
+                "rectangle",
+                "ellipse",
+                "brush",
+                "annotate_text",
+                "arrow",
+                "mosaic",
+                "cover"
+            ]
+        );
+    }
+
+    #[test]
+    fn new_defaults_yield_to_custom_bindings_and_explicit_clears() {
+        let custom = Bindings::load(|id| match id {
+            "pin" => Some("l".into()),
+            "copy" => Some("i".into()),
+            _ => None,
+        });
+        assert_eq!(custom.action("l"), Some(Action::Pin));
+        assert_eq!(custom.action("i"), Some(Action::Copy));
+        let cleared = Bindings::load(|id| (id == "scroll").then(String::new));
+        assert_eq!(cleared.action("l"), None);
+        let fresh = Bindings::load(|_| None);
+        assert_eq!(fresh.action("l"), Some(Action::Scroll));
+        assert_eq!(fresh.action("i"), Some(Action::Pick));
+    }
+
+    #[test]
+    fn releasing_a_taken_default_agrees_with_restarting() {
+        let mut bindings = Bindings::load(|id| match id {
+            "pin" => Some("l".into()),
+            "save" => Some("i".into()),
+            "pick_color" => Some(String::new()),
+            _ => None,
+        });
+        let index = |id| COMMANDS.iter().position(|c| c.id == id).unwrap();
+        bindings.set(index("pin"), "p", &[]).unwrap();
+        bindings.set(index("save"), keys::SAVE, &[]).unwrap();
+        assert_eq!(bindings.action("l"), Some(Action::Scroll));
+        assert_eq!(bindings.action("i"), None);
+        let reloaded = Bindings::load(|id| (id == "pick_color").then(String::new));
+        assert_eq!(bindings.chords, reloaded.chords);
+    }
+
+    #[test]
+    fn scroll_does_not_inherit_an_unrelated_shortcut_from_older_preferences() {
+        let old = Bindings::load(|id| (id == "redact").then(|| "f4".into()));
+        assert_eq!(old.action("f4"), None);
+        let new = Bindings::load(|id| (id == "scroll").then(|| "f4".into()));
+        assert_eq!(new.action("f4"), Some(Action::Scroll));
+        assert_eq!(new.action("x"), Some(Action::Tool(Tool::Cover)));
     }
 
     #[test]

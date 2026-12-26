@@ -5,17 +5,37 @@ use crate::{
     capture::{Capture, Picture},
     events::{self, DialogResult, EditorReply, Event, Recognition, RecognitionKind, SessionId},
     output::{self, Destination, Export},
-    paint::{Mark, Rect, Tool},
     platform::{self, DialogKind},
 };
 use gpui::{Context, Window};
 
 impl Editor {
+    // Only a pristine, full long image can bypass the export renderer.
+    // In particular a cropped or covered pixel must never reach the pin.
+    #[cfg(target_os = "macos")]
+    pub(super) fn can_share_long_pin(&self, crop: crate::paint::Rect) -> bool {
+        self.review.is_some()
+            && crop == self.capture.image.bounds()
+            && self.annotations.marks().is_empty()
+    }
+
     pub(super) fn pin_selection(&mut self, window: &mut Window) {
         let crop = self.selection_or_target();
+        #[cfg(target_os = "macos")]
+        if self.can_share_long_pin(crop) && platform::pin_long_image(&self.capture.image, window) {
+            events::send(Event::RememberLongPin(self.capture.image.clone()));
+            window.remove_window();
+            return;
+        }
         let placement = self.capture.place(crop);
         let image = self.flattened(crop);
-        if platform::pin(&image, self.capture.display, placement, window) {
+        // Long images use the same aspect-preserving placement as a local file.
+        let display = if self.review.is_some() {
+            0
+        } else {
+            self.capture.display
+        };
+        if platform::pin(&image, display, placement, window) {
             events::send(Event::Remember(image));
             window.remove_window();
         } else {
@@ -181,10 +201,6 @@ impl Editor {
                 return;
             }
             Ok(Recognition::Layout(_)) => return,
-            Ok(Recognition::Sensitive(boxes)) => {
-                self.cover_boxes(boxes);
-                return;
-            }
             Ok(Recognition::Text(text)) => {
                 if let Some(crop) = self.crop {
                     self.ocr.remember(crop, &text);
@@ -195,32 +211,5 @@ impl Editor {
         };
         self.state = EditorState::Dialog;
         platform::dialog(window, self.session, kind, &text, cx);
-    }
-
-    // Recognition boxes are crop-local. Marks must stay anchored to the screenshot.
-    pub(super) fn cover_boxes(&mut self, boxes: Vec<Rect>) {
-        let Some([x, y, ..]) = self.crop else {
-            return;
-        };
-        let marks = boxes
-            .into_iter()
-            .map(|[u, v, w, h]| {
-                let a = (x + u) as f32;
-                let b = (y + v) as f32;
-                Mark {
-                    tool: Tool::Cover,
-                    color: [20, 25, 38],
-                    width: 1.,
-                    text: String::new(),
-                    points: vec![[a, b], [a + w as f32, b + h as f32]],
-                }
-            })
-            .collect::<Vec<_>>();
-        self.notice = format!("已遮盖 {} 处候选区域，请检查遗漏", marks.len());
-        if let Some(key) = super::bindings::key_label(super::Action::Undo) {
-            self.notice.push_str(&format!("  ·  {key} 撤销"));
-        }
-        self.annotations.commit(marks);
-        self.invalidate_selection();
     }
 }

@@ -11,22 +11,27 @@ static const struct {
     __unsafe_unretained NSString *title;
     __unsafe_unretained NSString *preferred;
     __unsafe_unretained NSString *fallback;
+    __unsafe_unretained NSString *suggestion;
 } actions[] = {
-    [SRCaptureKey]   = {@"capture",   @"自由截图",       @"ctrl-1",      @"ctrl-alt-2"},
-    [SRClipboardKey] = {@"clipboard", @"剪贴板贴图",     @"shift-cmd-1", @"ctrl-alt-1"},
-    [SRToggleKey]    = {@"toggle",    @"隐藏/恢复贴图",  @"ctrl-alt-h",  @"ctrl-alt-cmd-h"},
-    [SROCRKey]       = {@"ocr",       @"OCR 文字识别",   @"", @""},
-    [SRAnnotateKey]  = {@"annotate",  @"文字标注",       @"", @""},
-    [SRPinKey]       = {@"pin",       @"截图贴图",       @"", @""},
-    [SRSaveKey]      = {@"save",      @"截图保存",       @"", @""},
-    [SRCopyKey]      = {@"copy",      @"截图复制",       @"", @""},
-    [SRFullKey]      = {@"full",      @"全屏截图",       @"", @""},
-    [SRColorKey]     = {@"color",     @"屏幕取色",       @"", @""},
-    [SRQRKey]        = {@"qr",        @"识别二维码",     @"", @""},
-    [SRRedactKey]    = {@"redact",    @"自动遮盖",       @"", @""},
-    [SRHistoryKey]   = {@"history",   @"截图历史",       @"", @""},
+    [SRCaptureKey]   = {@"capture",   @"自由截图",       @"ctrl-1",      @"ctrl-alt-2",     @""},
+    [SRClipboardKey] = {@"clipboard", @"剪贴板贴图",     @"shift-cmd-1", @"ctrl-alt-1",     @""},
+    [SRToggleKey]    = {@"toggle",    @"隐藏或恢复贴图", @"ctrl-alt-h",  @"ctrl-alt-cmd-h", @""},
+    [SROCRKey]       = {@"ocr",       @"OCR 识别文字",   @"", @"", @"ctrl-alt-o"},
+    [SRAnnotateKey]  = {@"annotate",  @"文字标注",       @"", @"", @"ctrl-alt-t"},
+    [SRPinKey]       = {@"pin",       @"截图贴图",       @"", @"", @"ctrl-alt-p"},
+    [SRSaveKey]      = {@"save",      @"截图保存",       @"", @"", @"ctrl-alt-s"},
+    [SRCopyKey]      = {@"copy",      @"截图复制",       @"", @"", @"ctrl-alt-c"},
+    [SRFullKey]      = {@"full",      @"全屏截图",       @"", @"", @"ctrl-shift-1"},
+    [SRColorKey]     = {@"color",     @"屏幕取色",       @"", @"", @"ctrl-alt-i"},
+    [SRQRKey]        = {@"qr",        @"读取二维码",     @"", @"", @"ctrl-alt-q"},
+    [SRScrollKey]    = {@"scroll",    @"长截图",         @"", @"", @"ctrl-alt-l"},
+    [SRHistoryKey]   = {@"history",   @"截图历史",       @"", @"", @"ctrl-alt-r"},
 };
 enum { actionCount = sizeof(actions) / sizeof(actions[0]), eventSignature = 0x5352504E };
+
+NSString *SRRecommendedChord(SRShortcutAction action) {
+    return action < actionCount ? actions[action].suggestion : @"";
+}
 
 // A fresh token distinguishes delayed Carbon events after a reassignment and
 // identifies the additional capture key while Control+1 is shared.
@@ -334,6 +339,11 @@ static BOOL validChordOrEmpty(id value) {
     } else if (chord.length) {
         if (!SRParseGlobalChord(chord, NULL, NULL)) {
             problem = @"请搭配 ⌃、⌥ 或 ⌘ 使用字母或数字，或单按 F1–F19";
+        } else if (![chord isEqual:_wanted[index]] &&
+                   [@[@"cmd-c", @"cmd-s", @"cmd-z", @"shift-cmd-z"] containsObject:chord]) {
+            // A local remap must not free standard editing keys for global
+            // registration. Preserve explicit assignments from older versions.
+            problem = @"这是 macOS 常用编辑快捷键，请换一个组合";
         } else {
             problem = [self conflictForChord:chord excluding:index];
         }

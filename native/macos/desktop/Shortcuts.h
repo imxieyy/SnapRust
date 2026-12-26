@@ -15,9 +15,13 @@ typedef NS_ENUM(unsigned, SRShortcutAction) {
     SRFullKey,
     SRColorKey,
     SRQRKey,
-    SRRedactKey,
+    SRScrollKey,
     SRHistoryKey,
 };
+
+// An optional suggestion for the settings window. It is never registered
+// automatically and does not change the result of restoring defaults.
+NSString *SRRecommendedChord(SRShortcutAction action);
 
 // These values are returned by sr_shortcut_status and sr_retry_capture.
 typedef NS_ENUM(int, SRShortcutStatus) {

@@ -47,7 +47,7 @@ impl Command {
             Self::Capture(Full) => 8,
             Self::Capture(Color) => 9,
             Self::Capture(Qr) => 10,
-            Self::Capture(Redact) => 11,
+            Self::Capture(Scroll) => 11,
             Self::History => 12,
             _ => return None,
         })
@@ -127,6 +127,8 @@ pub enum Event {
         reply: EditorReply,
     },
     Remember(Picture),
+    #[cfg(target_os = "macos")]
+    RememberLongPin(crate::frame::FrozenFrame),
 }
 
 static EVENTS: OnceLock<Sender<Event>> = OnceLock::new();

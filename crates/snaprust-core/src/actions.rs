@@ -29,7 +29,7 @@ pub enum StartMode {
     Ocr,
     AnnotateText,
     Qr,
-    Redact,
+    Scroll,
     Color,
 }
 
@@ -41,6 +41,7 @@ impl StartMode {
         match self {
             Self::Ocr => None,
             Self::Select => Some((CaptureRequest::ChooseRegion, Self::Full)),
+            Self::Scroll => Some((CaptureRequest::ChooseRegion, Self::Scroll)),
             mode => Some((CaptureRequest::FullDisplay, mode)),
         }
     }
@@ -48,7 +49,7 @@ impl StartMode {
     // Full selects all pixels returned by capture. With the live picker
     // that is exactly the confirmed region, at its original screen offset.
     pub fn initial(self, captured: Rect) -> (Self, Option<Rect>) {
-        if self == Self::Full {
+        if matches!(self, Self::Full | Self::Scroll) {
             (Self::Select, Some(captured))
         } else {
             (self, None)
@@ -63,7 +64,7 @@ impl StartMode {
             Self::Ocr => Action::Recognize(RecognitionKind::Text),
             Self::AnnotateText => Action::Tool(Tool::Text),
             Self::Qr => Action::Recognize(RecognitionKind::Qr),
-            Self::Redact => Action::Recognize(RecognitionKind::Sensitive),
+            Self::Scroll => Action::Scroll,
             Self::Select | Self::Full | Self::Color => return None,
         };
         *self = Self::Select;
@@ -87,6 +88,7 @@ pub enum Action {
     Target,
     Pick,
     More,
+    Scroll,
 }
 
 /// Operations a recognition backend can perform.
@@ -95,7 +97,6 @@ pub enum RecognitionKind {
     Text,
     Layout,
     Qr,
-    Sensitive,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -103,7 +104,6 @@ pub enum Recognition {
     Text(String),
     Layout(Vec<Rect>),
     Qr(String),
-    Sensitive(Vec<Rect>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -123,6 +123,10 @@ mod tests {
         use CaptureRequest::{ChooseRegion, FullDisplay};
         use StartMode::{Full, Ocr, Pin, Select};
         assert_eq!(Select.editor_capture::<u64>(), Some((ChooseRegion, Full)));
+        assert_eq!(
+            StartMode::Scroll.editor_capture::<u32>(),
+            Some((ChooseRegion, StartMode::Scroll))
+        );
         assert_eq!(Full.editor_capture::<u32>(), Some((FullDisplay, Full)));
         assert_eq!(Pin.editor_capture::<u64>(), Some((FullDisplay, Pin)));
         assert_eq!(Ocr.editor_capture::<u32>(), None);
@@ -145,10 +149,6 @@ mod tests {
             (StartMode::Ocr, Action::Recognize(RecognitionKind::Text)),
             (StartMode::AnnotateText, Action::Tool(Tool::Text)),
             (StartMode::Qr, Action::Recognize(RecognitionKind::Qr)),
-            (
-                StartMode::Redact,
-                Action::Recognize(RecognitionKind::Sensitive),
-            ),
             (StartMode::Pin, Action::Pin),
             (StartMode::Save, Action::Save),
             (StartMode::Copy, Action::Copy),

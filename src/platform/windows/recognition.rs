@@ -1,7 +1,6 @@
 //! The worker owns an immutable image or a retained GPUI texture. Replies
 //! carry the original editor/drag token even when setup or recognition fails.
 mod native;
-mod privacy;
 mod qr;
 #[cfg(test)]
 mod tests;

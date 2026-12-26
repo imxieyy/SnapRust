@@ -69,7 +69,7 @@ static CGDataProviderRef makeProvider(const uint8_t *bytes, size_t size,
 
 static TestPanel *newPin(TestPanel *source) {
     CGDataProviderRef provider = makeProvider(NULL, 16 * 16 * 4, NULL);
-    CGImageRef image = SRCreatePinImage(provider, 16, 16);
+    CGImageRef image = SRCreatePinImage(provider, 16, 16, false);
     CGDataProviderRelease(provider);
     assert(image);
     TestPanel *pin = panel();
@@ -264,7 +264,7 @@ static void testPinMenuState(void) {
 static void beginPinSave(SessionProbe *probe) {
     @autoreleasepool {
         CGDataProviderRef provider = makeProvider(NULL, 2 * 2 * 4, NULL);
-        CGImageRef image = SRCreatePinImage(provider, 2, 2);
+        CGImageRef image = SRCreatePinImage(provider, 2, 2, false);
         CGDataProviderRelease(provider);
         TestPanel *pin = panel();
         SRPinView *view = [[SRPinView alloc] initWithImage:image frame:pin.frame controller:probe];
@@ -317,7 +317,7 @@ static void testPendingPinOperations(void) {
     };
     [probe trackPin:panel() closing:nil];
     CGDataProviderRef provider = makeProvider(NULL, 2 * 2 * 4, NULL);
-    CGImageRef image = SRCreatePinImage(provider, 2, 2);
+    CGImageRef image = SRCreatePinImage(provider, 2, 2, false);
     CGDataProviderRelease(provider);
     NSURL *file = [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
     file = [file URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
@@ -348,6 +348,29 @@ static void testPendingPinOperations(void) {
 }
 @end
 
+// A pristine long pin borrows the GPUI texture. Check the actual colors
+// drawn by Core Graphics after the editor drops its provider reference.
+static void testLongPinSource(void) {
+    static const uint8_t bgra[] = {19, 83, 209, 255, 230, 118, 41, 255};
+    const uint8_t expected[] = {209, 83, 19, 255, 41, 118, 230, 255};
+    uint8_t rendered[sizeof(expected)] = {0};
+    unsigned releases = 0;
+    CGDataProviderRef provider = makeProvider(bgra, sizeof(bgra), &releases);
+    CGImageRef image = SRCreatePinImage(provider, 2, 1, true);
+    assert(image && CGImageGetDataProvider(image) == provider);
+    CGDataProviderRelease(provider);
+    assert(!releases);
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef target = CGBitmapContextCreate(rendered, 2, 1, 8, 8, space,
+        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    CGContextDrawImage(target, CGRectMake(0, 0, 2, 1), image);
+    CGContextRelease(target);
+    assert(!memcmp(rendered, expected, sizeof(expected)));
+    CGImageRelease(image);
+    assert(releases == 1);
+}
+
 static void testPinSource(void) {
     static const uint8_t bytes[] = {
         37, 71, 246, 255, 126, 33, 9, 255,
@@ -355,10 +378,10 @@ static void testPinSource(void) {
     };
     unsigned releases = 0;
     CGDataProviderRef provider = makeProvider(bytes, sizeof(bytes), &releases);
-    assert(!SRCreatePinImage(NULL, 1, 1));
-    assert(!SRCreatePinImage(provider, 0, 1));
-    assert(!SRCreatePinImage(provider, 1, 0));
-    assert(!SRCreatePinImage(provider, UINT32_MAX, UINT32_MAX));
+    assert(!SRCreatePinImage(NULL, 1, 1, false));
+    assert(!SRCreatePinImage(provider, 0, 1, false));
+    assert(!SRCreatePinImage(provider, 1, 0, false));
+    assert(!SRCreatePinImage(provider, UINT32_MAX, UINT32_MAX, false));
     assert(releases == 0);
     CGDataProviderRelease(provider);
     assert(releases == 1);
@@ -367,7 +390,7 @@ static void testPinSource(void) {
     ExportProbe *probe = [ExportProbe new];
     @autoreleasepool {
         provider = makeProvider(bytes, sizeof(bytes), &releases);
-        CGImageRef image = SRCreatePinImage(provider, 2, 2);
+        CGImageRef image = SRCreatePinImage(provider, 2, 2, false);
         assert(image && CGImageGetDataProvider(image) == provider);
         CGDataProviderRelease(provider);
         SRPinView *view = [[SRPinView alloc] initWithImage:image
@@ -440,6 +463,7 @@ int main(void) {
         [[NSApplication sharedApplication] setActivationPolicy:NSApplicationActivationPolicyProhibited];
         pins = [SRPinController new];
         testPinSource();
+        testLongPinSource();
         testPinMenuState();
         testPendingSavePanel();
         testPendingPinOperations();

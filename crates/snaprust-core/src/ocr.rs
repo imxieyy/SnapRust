@@ -1,5 +1,5 @@
 //! A frozen screenshot belongs to one editor. Retain only its last successful
-//! text recognition result, never the image, QR payloads or redaction boxes.
+//! text recognition result, never the image or QR payloads.
 
 use crate::paint::Rect;
 
@@ -12,7 +12,7 @@ pub struct OcrCache {
 
 impl OcrCache {
     /// The caller must clear this cache before changing the crop or annotations,
-    /// including undo, redo and automatic redaction. A crop alone cannot
+    /// including undo and redo. A crop alone cannot
     /// distinguish two versions of the same pixels.
     pub fn get(&self, crop: Rect) -> Option<&str> {
         let (saved_crop, text) = self.last.as_ref()?;

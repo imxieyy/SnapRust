@@ -72,10 +72,12 @@ impl Editor {
             self.commit_text(None, window);
             return;
         }
-        if self.capture.is_file()
-            && !self
-                .viewport(window)
-                .inside_canvas(event.position.map(|p| p.as_f32()), HANDLE_RADIUS_POINTS)
+        if self.fitted_image()
+            && !self.viewport(window).inside_canvas(
+                event.position.map(|p| p.as_f32()),
+                HANDLE_RADIUS_POINTS,
+                self.size(),
+            )
         {
             return;
         }
@@ -179,7 +181,7 @@ impl Editor {
         self.pointer = self.position(event.position, window);
         self.update_drag();
         if let Some(Drag::New([x, y])) = self.drag.take() {
-            if cfg!(windows) && !self.capture.is_file() {
+            if cfg!(windows) && !self.fitted_image() {
                 // Only the live picker highlights windows. In the editor a
                 // click outside the frozen region must not grab an unseen
                 // window. Preserve any real drag, even a one-pixel crop.

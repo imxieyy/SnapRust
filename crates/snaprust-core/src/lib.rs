@@ -9,6 +9,7 @@ pub mod ocr;
 pub mod output;
 pub mod paint;
 pub mod reading;
+pub mod scroll;
 pub mod selection;
 
 /// A completed output can be held by a pin, history and an encoder at once.

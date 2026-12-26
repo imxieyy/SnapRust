@@ -1,6 +1,7 @@
 #import "ShortcutSettings.h"
 #import "KeyChord.h"
 #import "Shortcuts.h"
+#import "ShortcutList.h"
 #import "../SnapRust.h"
 #import <Carbon/Carbon.h>
 
@@ -22,7 +23,7 @@ BOOL SREditorUsesChord(NSString *chord) {
     return SREditorOwner(chord) != NSNotFound;
 }
 
-@interface SRShortcutSettings () <NSWindowDelegate>
+@interface SRShortcutSettings () <NSWindowDelegate, SRShortcutEditing>
 - (BOOL)handleKey:(NSEvent *)event;
 @end
 
@@ -44,10 +45,14 @@ BOOL SREditorUsesChord(NSString *chord) {
 }
 @end
 
-@interface SRShortcutList : NSView
+@interface SRSettingsContent : NSView
 @end
-@implementation SRShortcutList
+@implementation SRSettingsContent
 - (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirtyRect {
+    [NSColor.windowBackgroundColor setFill];
+    NSRectFill(dirtyRect);
+}
 @end
 
 static NSTextField *SRLabel(NSString *text, NSRect frame, CGFloat size, NSColor *color) {
@@ -59,10 +64,11 @@ static NSTextField *SRLabel(NSString *text, NSRect frame, CGFloat size, NSColor 
     return label;
 }
 
-static const CGFloat rowHeight = 42;
-static const CGFloat panelWidth = 542;
-static const CGFloat panelHeight = 554;
-static const CGFloat margin = 22;
+static const CGFloat panelWidth = 574;
+static const CGFloat margin = 20;
+typedef NS_ENUM(NSInteger, SRShortcutTab) {
+    SRGlobalTab, SREditorTab, SRReferenceTab
+};
 
 @implementation SRShortcutSettings {
     SRShortcuts *_shortcuts;
@@ -74,6 +80,8 @@ static const CGFloat margin = 22;
     NSButton *_recordingButton;
     NSString *_previousTitle;
     NSButton *_reset;
+    NSButton *_suggest;
+    NSMutableDictionary<NSNumber *, NSImage *> *_icons;
 }
 
 - (instancetype)initWithShortcuts:(SRShortcuts *)shortcuts {
@@ -82,7 +90,7 @@ static const CGFloat margin = 22;
     return self;
 }
 
-- (BOOL)editingLocalKeys { return _groups.selectedSegment == 1; }
+- (BOOL)editingLocalKeys { return _groups.selectedSegment == SREditorTab; }
 
 - (NSUInteger)rowCount {
     return self.editingLocalKeys ? (NSUInteger)sr_editor_key_count() : _shortcuts.actionTitles.count;
@@ -103,6 +111,9 @@ static const CGFloat margin = 22;
 #pragma mark - Window and rows
 
 - (void)buildWindow {
+    CGFloat visible = NSHeight(NSScreen.mainScreen.visibleFrame);
+    CGFloat panelHeight = visible ? MIN(704, MAX(420, visible - 72)) : 704;
+    _icons = [NSMutableDictionary dictionary];
     _window = [[SRSettingsWindow alloc] initWithContentRect:NSMakeRect(0, 0, panelWidth, panelHeight)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
         backing:NSBackingStoreBuffered defer:NO];
@@ -110,20 +121,20 @@ static const CGFloat margin = 22;
     _window.title = @"快捷键设置";
     _window.settings = self;
     _window.delegate = self;
-    NSView *root = [[SRShortcutList alloc] initWithFrame:_window.contentView.bounds];
+    NSView *root = [[SRSettingsContent alloc] initWithFrame:_window.contentView.bounds];
     _window.contentView = root;
     CGFloat width = panelWidth - 2 * margin;
 
-    _groups = [NSSegmentedControl segmentedControlWithLabels:@[@"全局快捷键", @"截图编辑器"]
+    _groups = [NSSegmentedControl segmentedControlWithLabels:@[@"全局快捷键", @"截图编辑", @"操作速查"]
         trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(switchGroup:)];
-    _groups.frame = NSMakeRect((panelWidth - 246) / 2, 14, 246, 30);
-    _groups.selectedSegment = 0;
+    _groups.frame = NSMakeRect((panelWidth - 320) / 2, 12, 320, 30);
+    _groups.selectedSegment = SRGlobalTab;
     [root addSubview:_groups];
-    _hint = SRLabel(@"", NSMakeRect(margin, 53, width, 20), 12, NSColor.secondaryLabelColor);
+    _hint = SRLabel(@"", NSMakeRect(margin, 47, width, 18), 12, NSColor.secondaryLabelColor);
     _hint.alignment = NSTextAlignmentCenter;
     [root addSubview:_hint];
 
-    NSBox *card = [[NSBox alloc] initWithFrame:NSMakeRect(margin, 84, width, rowHeight * 9 + 2)];
+    NSBox *card = [[NSBox alloc] initWithFrame:NSMakeRect(margin, 74, width, panelHeight - 150)];
     card.boxType = NSBoxCustom;
     card.titlePosition = NSNoTitle;
     card.contentViewMargins = NSZeroSize;
@@ -140,13 +151,17 @@ static const CGFloat margin = 22;
     _scroll.autohidesScrollers = YES;
     [card.contentView addSubview:_scroll];
 
-    _status = SRLabel(@"", NSMakeRect(margin, 475, width, 20), 12, NSColor.secondaryLabelColor);
+    _status = SRLabel(@"", NSMakeRect(margin, panelHeight - 68, width, 20), 12, NSColor.secondaryLabelColor);
     [root addSubview:_status];
     _reset = [NSButton buttonWithTitle:@"恢复默认" target:self action:@selector(resetGroup:)];
-    _reset.frame = NSMakeRect(margin - 6, 505, 142, 32);
+    _reset.frame = NSMakeRect(margin - 6, panelHeight - 44, 124, 32);
     [root addSubview:_reset];
+    _suggest = [NSButton buttonWithTitle:@"补齐推荐键" target:self action:@selector(applySuggestions:)];
+    _suggest.frame = NSMakeRect(margin + 120, panelHeight - 44, 110, 32);
+    _suggest.toolTip = @"只给未设置的操作添加推荐键，跳过冲突，保留已有快捷键";
+    [root addSubview:_suggest];
     NSButton *done = [NSButton buttonWithTitle:@"完成" target:_window action:@selector(performClose:)];
-    done.frame = NSMakeRect(panelWidth - margin - 84, 505, 90, 32);
+    done.frame = NSMakeRect(panelWidth - margin - 84, panelHeight - 44, 90, 32);
     done.keyEquivalent = @"\r";
     [root addSubview:done];
     [_window center];
@@ -161,10 +176,20 @@ static const CGFloat margin = 22;
 
 - (void)switchGroup:(id)sender {
     [self stopRecording];
-    _hint.stringValue = self.editingLocalKeys
-        ? @"仅在截图编辑器内生效。可单独使用字母、数字或 F1–F19。"
-        : @"在其他应用中也能使用。字母和数字需搭配 ⌃、⌥ 或 ⌘，F1–F19 可单独使用。";
-    _reset.title = self.editingLocalKeys ? @"恢复编辑器默认值" : @"恢复全局默认值";
+    _suggest.hidden = _groups.selectedSegment != SRGlobalTab;
+    _reset.hidden = _groups.selectedSegment == SRReferenceTab;
+    _reset.title = @"恢复本组默认";
+    switch (_groups.selectedSegment) {
+        case SRGlobalTab:
+            _hint.stringValue = @"⌃ Control       ⌥ Option       ⇧ Shift       ⌘ Command";
+            break;
+        case SREditorTab:
+            _hint.stringValue = @"框选后按字母使用工具，输入文字时不触发。";
+            break;
+        case SRReferenceTab:
+            _hint.stringValue = @"这些按键根据当前操作生效，无需设置。";
+            break;
+    }
     [self reloadRowsAtOffset:0];
 }
 
@@ -191,54 +216,72 @@ static const CGFloat margin = 22;
     return [@"默认 " stringByAppendingString:SRChordLabel(original)];
 }
 
-- (void)addRow:(NSUInteger)index toList:(NSView *)list {
-    CGFloat y = index * rowHeight;
-    CGFloat width = NSWidth(list.bounds);
-    NSString *title = [self titleAtIndex:index];
+// Rust lends each UTF-8 string for this call only. NSImage receives a
+// private copy and AppKit tints its alpha mask for the current appearance.
+- (NSImage *)iconAtIndex:(NSUInteger)index {
+    NSNumber *key = @(self.editingLocalKeys ? -(NSInteger)index - 1 : (NSInteger)index);
+    if (_icons[key]) return _icons[key];
+    NSString *svg = SRString(sr_shortcut_icon(self.editingLocalKeys, (int)index));
+    if (!svg.length) return nil;
+    NSImage *icon = [[NSImage alloc] initWithData:[svg dataUsingEncoding:NSUTF8StringEncoding]];
+    icon.template = YES;
+    if (icon) _icons[key] = icon;
+    return icon;
+}
+
+- (void)addRow:(NSUInteger)index toList:(SRShortcutList *)list {
     NSString *binding = [self bindingAtIndex:index];
+    NSString *original = [self defaultAtIndex:index];
+    NSString *suggestion = !self.editingLocalKeys && !binding.length
+        ? SRRecommendedChord((SRShortcutAction)index) : @"";
+    if (suggestion.length) _suggest.enabled = YES;
+    [list addCommand:index title:[self titleAtIndex:index] icon:[self iconAtIndex:index]
+              binding:binding detail:[self detailForIndex:index binding:binding]
+           suggestion:suggestion restore:original.length && ![original isEqual:binding] target:self];
+}
 
-    if (index) {
-        NSBox *divider = [[NSBox alloc] initWithFrame:NSMakeRect(14, y, width - 28, 1)];
-        divider.boxType = NSBoxSeparator;
-        divider.autoresizingMask = NSViewWidthSizable;
-        [list addSubview:divider];
+- (void)addGlobalRows:(SRShortcutList *)list {
+    // Presentation groups never change Carbon registration or snapshot order.
+    [list addSection:@"截图入口" hint:@"推荐用数字 1"];
+    [self addRow:SRCaptureKey toList:list];
+    [self addRow:SRFullKey toList:list];
+    [self addRow:SRClipboardKey toList:list];
+    [list addSection:@"快速处理" hint:@"推荐用 ⌃⌥ + 功能字母"];
+    for (NSNumber *index in @[@(SRPinKey), @(SRCopyKey), @(SRSaveKey), @(SROCRKey),
+                              @(SRScrollKey), @(SRAnnotateKey), @(SRQRKey), @(SRColorKey)]) {
+        [self addRow:index.unsignedIntegerValue toList:list];
     }
-    [list addSubview:SRLabel(title, NSMakeRect(16, y + 12, 176, 20), 13, NSColor.labelColor)];
-    NSString *detail = [self detailForIndex:index binding:binding];
-    NSTextField *note = SRLabel(detail, NSMakeRect(width - 284, y + 13, 116, 18), 11, NSColor.secondaryLabelColor);
-    note.alignment = NSTextAlignmentRight;
-    note.autoresizingMask = NSViewMinXMargin;
-    [list addSubview:note];
+    [list addSection:@"贴图与历史" hint:@"推荐用 ⌃⌥ + 功能字母"];
+    [self addRow:SRToggleKey toList:list];
+    [self addRow:SRHistoryKey toList:list];
+}
 
-    NSString *label = binding.length ? SRChordLabel(binding) : @"未设置";
-    NSButton *button = [NSButton buttonWithTitle:label target:self action:@selector(startRecording:)];
-    button.frame = NSMakeRect(width - 162, y + 6, 122, 32);
-    button.autoresizingMask = NSViewMinXMargin;
-    button.tag = (NSInteger)index;
-    button.toolTip = [@"录制快捷键 · " stringByAppendingString:title];
-    [button setAccessibilityLabel:[NSString stringWithFormat:@"%@，%@", title, label]];
-    [list addSubview:button];
-
-    NSString *help = [@"清除快捷键 · " stringByAppendingString:title];
-    NSImage *icon = [NSImage imageWithSystemSymbolName:@"xmark.circle.fill" accessibilityDescription:help];
-    NSButton *clear = [NSButton buttonWithImage:icon target:self action:@selector(clearBinding:)];
-    clear.frame = NSMakeRect(width - 38, y + 9, 24, 24);
-    clear.autoresizingMask = NSViewMinXMargin;
-    clear.bordered = NO;
-    clear.contentTintColor = NSColor.secondaryLabelColor;
-    clear.enabled = binding.length > 0;
-    clear.tag = (NSInteger)index;
-    clear.toolTip = help;
-    [list addSubview:clear];
+- (void)addEditorRows:(SRShortcutList *)list {
+    NSString *previous = @"";
+    for (int row = 0; row < sr_editor_key_count(); ++row) {
+        NSString *section = SRString(sr_editor_key_section(row));
+        if (![section isEqualToString:previous]) {
+            [list addSection:section hint:@""];
+            previous = section;
+        }
+        int index = sr_editor_key_index(row);
+        if (index >= 0) [self addRow:(NSUInteger)index toList:list];
+    }
 }
 
 - (void)reloadRowsAtOffset:(CGFloat)offset {
-    NSUInteger count = self.rowCount;
-    NSRect bounds = NSMakeRect(0, 0, _scroll.contentSize.width, count * rowHeight);
-    NSView *list = [[SRShortcutList alloc] initWithFrame:bounds];
+    NSRect bounds = NSMakeRect(0, 0, _scroll.contentSize.width, 0);
+    SRShortcutList *list = [[SRShortcutList alloc] initWithFrame:bounds];
+    _suggest.enabled = NO;
+    switch (_groups.selectedSegment) {
+        case SRGlobalTab: [self addGlobalRows:list]; break;
+        case SREditorTab: [self addEditorRows:list]; break;
+        case SRReferenceTab: [list addReferenceRows]; break;
+    }
     list.autoresizingMask = NSViewWidthSizable;
-    for (NSUInteger i = 0; i < count; ++i) [self addRow:i toList:list];
     _scroll.documentView = list;
+    // Always-visible scrollbars reduce the available width on some Macs.
+    [list setFrameSize:NSMakeSize(_scroll.contentSize.width, NSHeight(list.frame))];
     [list scrollPoint:NSMakePoint(0, offset)];
 }
 
@@ -258,9 +301,13 @@ static const CGFloat margin = 22;
         _recordingButton.bezelColor = nil;
         _recordingButton = nil;
     }
-    NSString *help = [NSString stringWithFormat:@"共 %lu 项，可滚动查看。点按右侧按键录制，修改自动保存。",
-                      (unsigned long)self.rowCount];
-    [self showStatus:help error:NO];
+    if (_groups.selectedSegment == SRReferenceTab) {
+        [self showStatus:@"⌃ Control      ⌥ Option      ⇧ Shift      ⌘ Command" error:NO];
+    } else if (self.editingLocalKeys) {
+        [self showStatus:@"点按键位录制，× 清除绑定。滚动查看更多操作。" error:NO];
+    } else {
+        [self showStatus:@"虚线框为推荐键，点 ＋ 启用。点按键位可自行录制。" error:NO];
+    }
 }
 
 - (void)startRecording:(NSButton *)button {
@@ -271,6 +318,7 @@ static const CGFloat margin = 22;
     _previousTitle = button.title;
     button.title = @"请按键…";
     button.bezelColor = NSColor.controlAccentColor;
+    [button scrollRectToVisible:button.bounds];
     [self showStatus:@"按下新快捷键，Esc 取消，Delete 清除当前绑定。" error:NO];
 }
 
@@ -308,6 +356,26 @@ static const CGFloat margin = 22;
     [self changeBinding:@"" atIndex:button.tag];
 }
 
+- (void)restoreBinding:(NSButton *)button {
+    [self stopRecording];
+    NSString *chord = [self defaultAtIndex:button.tag];
+    NSString *error = [self applyBinding:chord atIndex:button.tag];
+    if (error) {
+        // A single edit uses exclusive registration and never trades a
+        // working key for a fallback without the user's knowledge.
+        [self showStatus:[NSString stringWithFormat:@"未更改按键。%@", error] error:YES];
+        return;
+    }
+    [self bindingsChanged:@"已恢复此项的默认快捷键。"];
+}
+
+- (void)useSuggestion:(NSButton *)button {
+    [self stopRecording];
+    if (_groups.selectedSegment != SRGlobalTab || [self bindingAtIndex:button.tag].length) return;
+    NSString *chord = SRRecommendedChord((SRShortcutAction)button.tag);
+    if (chord.length) [self changeBinding:chord atIndex:button.tag];
+}
+
 #pragma mark - Validation and persistence
 
 - (NSString *)otherGroupConflict:(NSString *)chord {
@@ -331,23 +399,49 @@ static const CGFloat margin = 22;
     return [NSString stringWithFormat:@"%@ 已用于%@「%@」，请先修改或清除它。", SRChordLabel(chord), scope, owner];
 }
 
-- (void)changeBinding:(NSString *)chord atIndex:(NSUInteger)index {
+- (NSString *)applyBinding:(NSString *)chord atIndex:(NSUInteger)index {
     if (!self.editingLocalKeys && chord.length && !SRParseGlobalChord(chord, NULL, NULL)) {
-        [self showStatus:@"请搭配 ⌃、⌥ 或 ⌘ 使用字母或数字，或单按 F1–F19。" error:YES];
-        return;
+        return @"请搭配 ⌃、⌥ 或 ⌘ 使用字母或数字，或单按 F1–F19。";
     }
     NSString *error = [self otherGroupConflict:chord];
-    if (!error && self.editingLocalKeys) {
+    if (error) return error;
+    if (self.editingLocalKeys) {
         const char *message = sr_editor_key_set((int)index, chord.UTF8String);
-        if (message) error = SRString(message);
-    } else if (!error && ![_shortcuts setBinding:chord atIndex:index error:&error]) {
-        error = error ?: @"快捷键未能注册，请换一个组合。";
+        if (message) return SRString(message);
+    } else if (![_shortcuts setBinding:chord atIndex:index error:&error]) {
+        return error ?: @"快捷键未能注册，请换一个组合。";
     }
+    return nil;
+}
+
+- (void)changeBinding:(NSString *)chord atIndex:(NSUInteger)index {
+    NSString *error = [self applyBinding:chord atIndex:index];
     if (error) {
         [self showStatus:error error:YES];
         return;
     }
-    [self bindingsChanged:@"快捷键已保存。"];
+    [self bindingsChanged:chord.length ? @"快捷键已保存。" : @"已清除该快捷键。"];
+}
+
+- (void)applySuggestions:(id)sender {
+    [self stopRecording];
+    if (_groups.selectedSegment != SRGlobalTab) return;
+    NSUInteger applied = 0;
+    NSMutableArray<NSString *> *skipped = [NSMutableArray array];
+    for (NSUInteger index = 0; index < self.rowCount; ++index) {
+        NSString *chord = SRRecommendedChord((SRShortcutAction)index);
+        if (!chord.length || [self bindingAtIndex:index].length) continue;
+        if ([self applyBinding:chord atIndex:index]) [skipped addObject:[self titleAtIndex:index]];
+        else ++applied;
+    }
+    // Publish only once, after all successful registrations are in place.
+    NSString *message = [NSString stringWithFormat:@"已启用 %lu 个推荐键，已有快捷键保持不变。", (unsigned long)applied];
+    if (applied) [self bindingsChanged:message];
+    if (skipped.count) {
+        [self showStatus:[NSString stringWithFormat:@"已启用 %lu 项，跳过 %lu 项。请为 %@ 另行录制。",
+                          (unsigned long)applied, (unsigned long)skipped.count,
+                          [skipped componentsJoinedByString:@"、"]] error:YES];
+    }
 }
 
 - (void)bindingsChanged:(NSString *)message {
@@ -359,6 +453,7 @@ static const CGFloat margin = 22;
 }
 
 - (void)resetGroup:(id)sender {
+    if (_groups.selectedSegment == SRReferenceTab) return;
     [self stopRecording];
     // Check every default first. A conflict must leave the entire group intact.
     for (NSUInteger i = 0; i < self.rowCount; ++i) {

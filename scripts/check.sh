@@ -1,6 +1,6 @@
 #!/bin/bash
-# Local contributor checks. The optional visual pass uses only the built-in
-# ticket in hidden windows and never registers system-wide shortcuts.
+# The visual pass renders synthetic screenshots and default settings in
+# hidden windows. It never registers global shortcuts or reads user settings.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-}" in
@@ -33,6 +33,7 @@ swiftc -typecheck -warnings-as-errors scripts/icon.swift
 ./tests/inline_text.sh
 ./tests/ocr_selection.sh
 ./tests/ocr_region.sh
+./tests/scroll_capture.sh
 ./tests/ocr_layout.sh
 ./tests/shortcuts.sh
 ./tests/shortcut_settings.sh

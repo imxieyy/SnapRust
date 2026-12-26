@@ -9,6 +9,7 @@ use gpui::{
     App, Bounds, Context, FocusHandle, TitlebarOptions, Window, WindowBackgroundAppearance,
     WindowBounds, WindowOptions, prelude::*, px, size,
 };
+pub(crate) use launcher::shortcut_icon;
 pub use launcher::{HEIGHT, WIDTH};
 
 pub struct Home {

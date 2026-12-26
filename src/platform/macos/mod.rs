@@ -1,8 +1,6 @@
 //! Safe calls into AppKit, ScreenCaptureKit, Vision and Core Text.
 //! UI code should never hold a native pointer or interpret a C command tag.
-mod icons;
 use super::{CaptureRequest, EditorServices, Preferences, Recognizer, ScreenId, TextInput};
-pub(crate) use icons::icon;
 
 pub(crate) const SERVICES: EditorServices = EditorServices {
     text: Some(TextInput {
@@ -31,6 +29,7 @@ mod callbacks;
 mod codes;
 mod ffi;
 mod pixels;
+pub(crate) mod scroll;
 pub(crate) mod session;
 mod shortcuts;
 mod surface;
@@ -100,6 +99,12 @@ pub fn more_tools(window: &Window) {
 // call. No callback mutates GPUI state synchronously.
 pub fn measure_start() -> bool {
     unsafe { ffi::sr_measure_start() }
+}
+
+// The overlay is ordered asynchronously. The launcher and diagnostics
+// both need to know when it has reached its final window level.
+pub(crate) fn overlay_visible(window: &Window) -> bool {
+    measure_visible(window, false)
 }
 
 pub fn measure_visible(window: &Window, sheet: bool) -> bool {
@@ -196,21 +201,46 @@ pub fn copy_png(png: &[u8], version: i64) -> bool {
 }
 
 pub fn pin(image: &Picture, display: u32, placement: [f64; 4], source: &Window) -> bool {
-    // The native side resolves the exact source NSWindow synchronously so it
-    // can transfer keyboard focus after GPUI closes the editor or history.
-    let [x, y, w, h] = placement;
     let provider = Provider::picture(image);
-    // SAFETY: AppKit retains the provider through the CGImage on success.
+    // SAFETY: The provider owns packed RGBA. AppKit borrows the view on the
+    // main thread and retains the provider through the CGImage on success.
+    let [x, y, w, h] = placement;
     unsafe {
         ffi::sr_pin(
             provider.as_ptr(),
             image.width(),
             image.height(),
+            false,
             display,
             x,
             y,
             w,
             h,
+            appkit(source),
+        )
+    }
+}
+
+pub(crate) fn pin_long_image(frame: &FrozenFrame, source: &Window) -> bool {
+    // The native panel owns the texture through its CGImage even when GPUI
+    // closes the editor. Never reinterpret a padded surface as a packed image.
+    if frame.stride() != frame.width() as usize * 4 {
+        return false;
+    }
+    let provider = Provider::frame(frame);
+    // SAFETY: Packed BGRA, no source offset. Display zero requests a fitted
+    // pin. AppKit borrows the view on the main thread for focus handoff only.
+    unsafe {
+        ffi::sr_pin(
+            provider.as_ptr(),
+            frame.width(),
+            frame.height(),
+            true,
+            0,
+            0.,
+            0.,
+            0.,
+            0.,
             appkit(source),
         )
     }
@@ -326,25 +356,17 @@ pub fn commit_inline_text(window: &Window, token: SessionId) {
 }
 
 #[cfg(feature = "visual-test")]
+pub fn render_shortcuts(directory: &std::path::Path) {
+    // SAFETY: Main thread only. The hidden panel borrows the path for this
+    // synchronous call, without installing any system shortcut handlers.
+    unsafe { ffi::sr_render_shortcuts(string(&directory.to_string_lossy()).as_ptr()) }
+}
+
+#[cfg(feature = "visual-test")]
 pub fn type_sample(window: &Window) {
     // SAFETY: Called on the main thread. The test holds only a weak reference
     // to the borrowed view and refuses to type into a visible window.
     unsafe { ffi::sr_type_sample(appkit(window)) }
-}
-
-pub fn symbol(name: &str, color: u32) -> RgbaImage {
-    let mut out = RgbaImage::new(48, 48);
-    let ok = unsafe { ffi::sr_symbol(string(name).as_ptr(), out.as_mut_ptr(), 48) };
-    if !ok {
-        eprintln!("Missing SF Symbol {name}");
-    }
-    for px in out.pixels_mut() {
-        let alpha = u32::from(px[3]);
-        for (i, shift) in [0, 8, 16].into_iter().enumerate() {
-            px[i] = (((color >> shift) & 255) * alpha / 255) as u8;
-        }
-    }
-    out
 }
 
 pub fn draw_sample(image: &mut RgbaImage) {

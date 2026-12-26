@@ -1,15 +1,16 @@
 //! Short native dialogs run on the event-loop thread, outside GPUI updates.
 //! Windows owns navigation, tab order and Esc. Only explicit copy actions
 //! can transfer result text, and QR contents are always treated as plain text.
-use super::{DialogKind, message, settings};
-use crate::{platform::keys, ui::editor::bindings};
+mod shortcuts;
+
+use super::{DialogKind, message};
 use std::{cell::RefCell, ptr::null};
 use windows_sys::{
     Win32::{
         Foundation::{HWND, LPARAM, RECT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Controls::{EM_GETSEL, EM_SETLIMITTEXT, EM_SETSEL},
+            Controls::{EM_GETSEL, EM_SETSEL},
             Input::KeyboardAndMouse::{GetActiveWindow, SetFocus},
             WindowsAndMessaging::*,
         },
@@ -20,7 +21,6 @@ use windows_sys::{
 const FIELD: i32 = 101;
 const ROW: i32 = 102;
 const STATUS: i32 = 103;
-const RESET: i32 = 104;
 const SELECT_ALL: i32 = 105;
 
 thread_local! {
@@ -40,7 +40,7 @@ pub(crate) fn show_result(kind: DialogKind, text: &str) {
 }
 
 pub(crate) fn show_settings() {
-    show(304, 126);
+    show(330, 244);
 }
 
 // DLGTEMPLATE is packed to WORDs. Three empty strings select the standard
@@ -201,86 +201,13 @@ fn init(hwnd: HWND) -> bool {
             );
             field
         } else {
-            SetWindowTextW(hwnd, w!("SnapRust · 快捷键设置"));
-            let rows = control(
-                hwnd,
-                w!("COMBOBOX"),
-                "",
-                ROW,
-                WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
-                [9, 10, 132, 170],
-            );
-            if rows.is_null() {
+            if !shortcuts::init(hwnd) {
                 return false;
             }
-            for row in 0..=bindings::COUNT {
-                let name = if row == 0 {
-                    "全局 · 区域截图"
-                } else {
-                    bindings::title(row - 1)
-                };
-                SendMessageW(rows, CB_ADDSTRING, 0, wide(name).as_ptr() as isize);
-            }
-            SendMessageW(rows, CB_SETCURSEL, 0, 0);
-            let field = control(
-                hwnd,
-                w!("EDIT"),
-                "",
-                FIELD,
-                WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
-                [148, 10, 147, 17],
-            );
-            if field.is_null() {
-                return false;
-            }
-            SendMessageW(field, EM_SETLIMITTEXT, 32, 0);
-            control(
-                hwnd,
-                w!("STATIC"),
-                "输入组合键，例如 Ctrl+1、Ctrl+Alt+X 或 T。全局截图须包含 Ctrl 或 Alt。清空编辑器快捷键可取消绑定。",
-                0,
-                0,
-                [9, 36, 286, 32],
-            );
-            control(hwnd, w!("STATIC"), "", STATUS, 0, [9, 70, 286, 24]);
-            control(
-                hwnd,
-                w!("BUTTON"),
-                "恢复全部默认值",
-                RESET,
-                WS_TABSTOP,
-                [9, 99, 94, 18],
-            );
-            control(
-                hwnd,
-                w!("BUTTON"),
-                "应用",
-                IDOK,
-                WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
-                [162, 99, 64, 18],
-            );
-            control(
-                hwnd,
-                w!("BUTTON"),
-                "关闭",
-                IDCANCEL,
-                WS_TABSTOP,
-                [233, 99, 62, 18],
-            );
-            refresh(hwnd, 0);
-            field
+            GetDlgItem(hwnd, FIELD)
         };
         SetFocus(field);
         !GetDlgItem(hwnd, IDOK).is_null() && !GetDlgItem(hwnd, IDCANCEL).is_null()
-    }
-}
-
-fn refresh(hwnd: HWND, row: usize) {
-    let label = keys::display(&settings::current(row));
-    // SAFETY: SetDlgItemTextW copies the temporary buffer immediately.
-    unsafe {
-        SetDlgItemTextW(hwnd, FIELD, wide(&label).as_ptr());
-        SetDlgItemTextW(hwnd, STATUS, w!(""));
     }
 }
 
@@ -335,28 +262,7 @@ fn command(hwnd: HWND, id: i32, notification: u32) -> isize {
                 };
                 SetDlgItemTextW(hwnd, STATUS, wide(hint).as_ptr());
             }
-            ROW | IDOK | RESET if !rows.is_null() => {
-                if id == ROW && notification != CBN_SELCHANGE {
-                    return 0;
-                }
-                let row = SendMessageW(rows, CB_GETCURSEL, 0, 0);
-                if row < 0 {
-                    return 0;
-                }
-                if id == ROW {
-                    refresh(hwnd, row as usize);
-                } else {
-                    let value = String::from_utf16_lossy(&text(field));
-                    let hint = match settings::apply(row as usize, &value, id == RESET) {
-                        Ok(()) => {
-                            refresh(hwnd, row as usize);
-                            "设置已生效。".to_owned()
-                        }
-                        Err(msg) => msg,
-                    };
-                    SetDlgItemTextW(hwnd, STATUS, wide(&hint).as_ptr());
-                }
-            }
+            _ if !rows.is_null() => return shortcuts::command(hwnd, id, notification),
             _ => return 0,
         }
     }
@@ -449,8 +355,7 @@ mod tests {
                 command(hwnd, SELECT_ALL, 0);
                 ok &= selected(field).is_some();
             } else {
-                ok &= SendDlgItemMessageW(hwnd, ROW, CB_GETCOUNT, 0, 0)
-                    == bindings::COUNT as isize + 1;
+                ok &= shortcuts::inspect(hwnd);
             }
             CHECK.set(ok);
             EndDialog(hwnd, 1);

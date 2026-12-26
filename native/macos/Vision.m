@@ -32,10 +32,10 @@ static void finishRecognition(uint64_t token, int mode, NSString *text, NSData *
     });
 }
 
-static VNRecognizeTextRequest *textRequest(BOOL correctLanguage) {
+static VNRecognizeTextRequest *textRequest(void) {
     VNRecognizeTextRequest *request = [VNRecognizeTextRequest new];
     request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
-    request.usesLanguageCorrection = correctLanguage;
+    request.usesLanguageCorrection = YES;
 
     NSArray *supported = [request supportedRecognitionLanguagesAndReturnError:nil];
     NSMutableArray<NSString *> *languages = [NSMutableArray array];
@@ -47,7 +47,7 @@ static VNRecognizeTextRequest *textRequest(BOOL correctLanguage) {
 }
 
 // Vision normalizes from the bottom left of the submitted image. Both
-// selection and redaction use pixels from the top left of that same crop.
+// selection and highlighting use pixels from the top left of that same crop.
 static CGRect pixelRect(CGRect box, CGSize size) {
     return CGRectMake(box.origin.x * size.width, (1 - CGRectGetMaxY(box)) * size.height,
                       box.size.width * size.width, box.size.height * size.height);
@@ -71,54 +71,6 @@ static NSData *layoutBoxes(NSArray<VNTextObservation *> *observations, CGSize si
     return boxes;
 }
 
-static CGRect maskRect(CGRect box, CGSize size, CGFloat paddingRatio) {
-    const CGFloat minimumPadding = 2;
-    CGRect pixels = pixelRect(box, size);
-    CGFloat padding = MAX(minimumPadding, pixels.size.height * paddingRatio);
-    CGRect padded = CGRectIntegral(CGRectInset(pixels, -padding, -padding));
-    return CGRectIntersection(padded, (CGRect){CGPointZero, size});
-}
-
-static NSRegularExpression *sensitivePattern(void) {
-    // Include spaces and dashes inserted by OCR. Mask plausible identifiers
-    // even when they fail a checksum.
-    NSString *pattern =
-        @"[\\w.%+-]+\\s*[@＠]\\s*[\\w-]+(?:\\s*[.．]\\s*[\\w-]+)+"
-         "|(?<!\\d)(?:"
-         "\\d(?:[\\s-]*\\d){16}[\\s-]*[Xx]"
-         "|\\d(?:[\\s-]*\\d){12,18}"
-         "|(?:\\+?86[\\s-]*)?1[\\s-]*[3-9](?:[\\s-]*\\d){9}"
-         "|0\\d{2,3}[\\s-]*\\d{7,8}"
-         ")(?!\\d)";
-    return [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil];
-}
-
-static NSData *sensitiveBoxes(NSArray<VNRecognizedTextObservation *> *lines,
-                              NSArray<VNFaceObservation *> *faces, CGSize size) {
-    const CGFloat facePadding = 0.18;
-    const CGFloat textPadding = 0.12;
-    NSRegularExpression *pattern = sensitivePattern();
-    NSMutableData *boxes = [NSMutableData data];
-    for (VNFaceObservation *face in faces) {
-        SRAppendRect(boxes, maskRect(face.boundingBox, size, facePadding));
-    }
-    for (VNRecognizedTextObservation *line in lines) {
-        VNRecognizedText *best = [line topCandidates:1].firstObject;
-        NSString *text = best.string;
-        if (!text.length) continue;
-
-        NSRange fullLine = NSMakeRange(0, text.length);
-        NSArray *matches = [pattern matchesInString:text options:0 range:fullLine];
-        for (NSTextCheckingResult *match in matches) {
-            VNRectangleObservation *part = [best boundingBoxForRange:match.range error:nil];
-            CGRect rect = part && !CGRectIsEmpty(part.boundingBox)
-                ? part.boundingBox : line.boundingBox;
-            SRAppendRect(boxes, maskRect(rect, size, textPadding));
-        }
-    }
-    return boxes;
-}
-
 static void finishText(uint64_t token, SRRecognitionKind kind, NSArray<NSString *> *lines) {
     if (!lines.count) {
         NSString *message = kind == SRRecognitionText
@@ -134,7 +86,7 @@ static void finishText(uint64_t token, SRRecognitionKind kind, NSArray<NSString 
 }
 
 NSString *SRReadOCRText(VNImageRequestHandler *handler) {
-    VNRecognizeTextRequest *request = textRequest(YES);
+    VNRecognizeTextRequest *request = textRequest();
     if (![handler performRequests:@[request] error:nil]) return nil;
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
     for (VNRecognizedTextObservation *line in request.results) {
@@ -190,19 +142,6 @@ static void recognizeImage(CGImageRef image, SRRecognitionKind kind, uint64_t to
             finishRecognition(token, kind, nil, layoutBoxes(layout.results, size));
             return;
         }
-        case SRRecognitionSensitive: {
-            VNRecognizeTextRequest *ocr = textRequest(NO);
-            VNDetectFaceRectanglesRequest *faces = [VNDetectFaceRectanglesRequest new];
-            if (!performDetection(image, kind, @[ocr, faces])) break;
-            CGSize size = CGSizeMake(CGImageGetWidth(image), CGImageGetHeight(image));
-            NSData *boxes = sensitiveBoxes(ocr.results, faces.results, size);
-            if (boxes.length) {
-                finishRecognition(token, kind, nil, boxes);
-            } else {
-                finishRecognition(token, -kind, @"未发现敏感信息，请检查并手动遮盖遗漏处。", nil);
-            }
-            return;
-        }
         case SRRecognitionQR: {
             VNDetectBarcodesRequest *codes = [VNDetectBarcodesRequest new];
             codes.symbologies = @[VNBarcodeSymbologyQR];
@@ -234,7 +173,7 @@ void SRRecognizeOCRImage(CGImageRef image, uint64_t token) {
 
 void sr_recognize(CGDataProviderRef provider, uint32_t width, uint32_t height,
                   size_t stride, const uint32_t *crop, int mode, uint64_t token) {
-    if (mode < SRRecognitionText || mode > SRRecognitionLayout) {
+    if (mode != SRRecognitionText && mode != SRRecognitionQR && mode != SRRecognitionLayout) {
         finishRecognition(token, -SRRecognitionText, @"不支持该识别模式。", nil);
         return;
     }

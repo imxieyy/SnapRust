@@ -35,7 +35,7 @@ const SCREEN: &[Button] = &[
     Button::new(Capture(StartMode::Full), Icon::FullScreen, "全屏截图"),
     Button::new(Capture(StartMode::Color), Icon::ColorPicker, "屏幕取色"),
     Button::new(Capture(StartMode::Qr), Icon::Qr, "识别二维码"),
-    Button::new(Capture(StartMode::Redact), Icon::Privacy, "隐私遮盖"),
+    Button::new(Capture(StartMode::Scroll), Icon::Scroll, "长截图"),
 ];
 const UTILITIES: &[Button] = &[
     Button::new(Command::PinClipboard, Icon::PinClipboard, "剪贴板贴图"),
@@ -50,6 +50,14 @@ const DIVIDER_STEP: f32 = DIVIDER + SPACING;
 const MORE_X: f32 = START + STEP * TOOL_COUNT as f32 + DIVIDER_STEP * GROUPS.len() as f32;
 pub const WIDTH: f32 = MORE_X + STEP + BUTTON + PADDING + BORDER;
 pub const HEIGHT: f32 = 44.;
+
+pub(crate) fn shortcut_icon(index: i32) -> Option<Icon> {
+    GROUPS
+        .iter()
+        .flat_map(|group| group.iter())
+        .find(|tool| tool.action.shortcut_index() == Some(index))
+        .map(|tool| tool.icon)
+}
 
 fn button_label(command: Command, title: &str, shortcut: Shortcut) -> String {
     let Some(index) = command.shortcut_index() else {
@@ -95,7 +103,7 @@ pub(super) fn register_tips(window: &Window, shortcut: Shortcut) {
     platform::launcher_tips(window, &tooltip_regions(shortcut));
 }
 
-fn control(icon: Icon, label: &'static str, side: f32, primary: bool) -> Stateful<Div> {
+fn control(icon: Icon, label: &'static str, primary: bool) -> Stateful<Div> {
     div()
         .flex()
         .items_center()
@@ -109,7 +117,7 @@ fn control(icon: Icon, label: &'static str, side: f32, primary: bool) -> Statefu
         .when(primary, |b| b.bg(rgb(ACCENT)))
         .hover(move |s| s.bg(rgba(if primary { 0x3379e9ff } else { 0xffffff20 })))
         .active(move |s| s.bg(rgba(if primary { 0x1958bfff } else { 0xffffff31 })))
-        .child(icon.element(WHITE, side))
+        .child(icon.element(WHITE, 18.))
 }
 
 pub(super) fn render() -> Div {
@@ -140,7 +148,6 @@ pub(super) fn render() -> Div {
                 control(
                     tool.icon,
                     tool.label,
-                    18.,
                     tool.action == Capture(StartMode::Select),
                 )
                 .on_click(move |_, _, _| tool.action.send())
@@ -148,12 +155,11 @@ pub(super) fn render() -> Div {
             .child(div().w(px(DIVIDER)).h(px(16.)).bg(rgba(0xffffff33)));
     }
     bar.child(
-        control(Icon::More, "更多工具", 18., false)
+        control(Icon::More, "更多工具", false)
             .on_click(|_, window, _| platform::more_tools(window)),
     )
     .child(
-        control(Icon::Close, "收起工具条", 13., false)
-            .on_click(|_, window, _| window.remove_window()),
+        control(Icon::Close, "收起工具条", false).on_click(|_, window, _| window.remove_window()),
     )
 }
 

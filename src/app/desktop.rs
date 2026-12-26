@@ -68,6 +68,7 @@ fn start(cx: &mut App, is_session: bool) {
                 Event::Command(command) => cx.update(|cx| app.handle_command(command, cx)),
                 Event::Captured(capture) => app.finish_capture(capture, cx).await,
                 Event::Remember(image) => app.history.remember(image),
+                Event::RememberLongPin(frame) => app.remember_long_pin(frame),
                 Event::Editor { session, reply } => {
                     if matches!(reply, EditorReply::Exported { .. }) {
                         app.exports = app.exports.saturating_sub(1);
@@ -107,6 +108,15 @@ struct SnapRust {
 }
 
 impl SnapRust {
+    // A direct long pin already owns its BGRA texture. Only an enabled
+    // history needs a separate RGBA picture for the history viewer.
+    fn remember_long_pin(&mut self, frame: crate::frame::FrozenFrame) {
+        if self.history.enabled() {
+            self.history
+                .remember(std::sync::Arc::new(frame.pixels().region(frame.bounds())));
+        }
+    }
+
     fn can_release(&self, cx: &AsyncApp) -> bool {
         !self.has_pending_work() && cx.update(|cx| cx.windows().is_empty())
     }
@@ -215,7 +225,10 @@ impl SnapRust {
                     });
                 }
             }
-            (Command::BindingsChanged, _) => {
+            (Command::BindingsChanged, editor) => {
+                if let Some(editor) = editor {
+                    let _ = editor.update(cx, |_, _, cx| cx.notify());
+                }
                 if let Some(home) = current::<Home>(cx) {
                     let _ = home.update(cx, |view, window, _| view.refresh_shortcuts(window));
                 }
@@ -223,7 +236,11 @@ impl SnapRust {
             // The global actions above remain available during a request.
             _ if !matches!(self.request, ScreenRequest::Idle) => {}
             (_, Some(editor)) => {
-                let _ = editor.update(cx, |_, window, _| window.activate_window());
+                let _ = editor.update(cx, |view, window, _| {
+                    if !view.scrolling() {
+                        window.activate_window();
+                    }
+                });
             }
             (Command::Capture(mode), None) => {
                 close_home(cx);
@@ -295,6 +312,9 @@ impl SnapRust {
             let _ = editor.update(cx, |_, window, _| {
                 platform::overlay(window, display, session)
             });
+            if mode == StartMode::Scroll {
+                let _ = editor.update(cx, |view, window, cx| view.launch_scroll(window, cx));
+            }
         }
     }
 }
@@ -343,6 +363,18 @@ mod tests {
         assert!(app.has_pending_work());
         app.exports = 0;
         assert!(!app.has_pending_work());
+    }
+
+    #[test]
+    fn long_pins_only_create_history_pixels_on_request() {
+        let mut app = SnapRust::default();
+        let pixels = image::RgbaImage::from_pixel(4, 64, image::Rgba([161, 12, 32, 255]));
+        let frame = crate::frame::FrozenFrame::from(pixels.clone());
+        app.remember_long_pin(frame.clone());
+        assert!(app.history.get(0).is_none());
+        app.history.toggle();
+        app.remember_long_pin(frame);
+        assert_eq!(app.history.get(0).unwrap().as_ref(), &pixels);
     }
 
     #[test]

@@ -18,7 +18,7 @@ const MENU: &[Command] = &[
     Command::Capture(StartMode::Full),
     Command::Capture(StartMode::Color),
     Command::Capture(StartMode::Qr),
-    Command::Capture(StartMode::Redact),
+    Command::Capture(StartMode::Scroll),
     Command::RetryCapture,
     Command::Capture(StartMode::Ocr),
     Command::Capture(StartMode::AnnotateText),
@@ -61,7 +61,6 @@ pub(super) fn recognition_code(kind: RecognitionKind) -> i32 {
     match kind {
         RecognitionKind::Text => 1,
         RecognitionKind::Qr => 2,
-        RecognitionKind::Sensitive => 3,
         RecognitionKind::Layout => 4,
     }
 }
@@ -70,7 +69,6 @@ pub(super) fn recognition_kind(code: i32) -> Option<RecognitionKind> {
     match code {
         1 => Some(RecognitionKind::Text),
         2 => Some(RecognitionKind::Qr),
-        3 => Some(RecognitionKind::Sensitive),
         4 => Some(RecognitionKind::Layout),
         _ => None,
     }
@@ -116,7 +114,7 @@ mod tests {
         );
         assert_eq!(
             Command::from_menu(11),
-            Some(Command::Capture(StartMode::Redact))
+            Some(Command::Capture(StartMode::Scroll))
         );
         for (index, command) in MENU.iter().enumerate() {
             assert_eq!(command.menu_tag(), index as i32 + 1);
@@ -131,7 +129,6 @@ mod tests {
         for kind in [
             RecognitionKind::Text,
             RecognitionKind::Qr,
-            RecognitionKind::Sensitive,
             RecognitionKind::Layout,
         ] {
             assert_eq!(recognition_kind(recognition_code(kind)), Some(kind));

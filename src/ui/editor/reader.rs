@@ -33,7 +33,7 @@ pub(super) struct Reader {
     pending_request: Option<SessionId>,
     layout: Option<reading::Layout>,
     anchor: Option<Pos>,
-    dragging: bool,
+    pub(super) dragging: bool,
     pub(super) highlights: Vec<Rect>,
     text: Option<String>,
     pending_copy_version: Option<i64>,
@@ -354,7 +354,7 @@ mod tests {
             let old = request_id();
             self.reader = Some(Reader::new(crop, old));
             self.ocr.remember(crop, "old");
-            self.cover_boxes(vec![[8, 8, 32, 24]]);
+            self.sample_cover([8, 8, 32, 24]);
             assert!(self.reader.is_none() && self.ocr.get(crop).is_none());
 
             let mut reader = Reader::new(crop, request_id());

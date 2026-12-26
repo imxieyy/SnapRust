@@ -50,11 +50,7 @@ const QR: Button = Button::new(
     Icon::Qr,
     "读取二维码",
 );
-const REDACT: Button = Button::new(
-    Action::Recognize(RecognitionKind::Sensitive),
-    Icon::Redact,
-    "遮盖敏感信息 · 请手动复核",
-);
+const SCROLL: Button = Button::new(Action::Scroll, Icon::Scroll, "长截图");
 const UNDO: Button = Button::new(Action::Undo, Icon::Undo, "撤销");
 const REDO: Button = Button::new(Action::Redo, Icon::Redo, "重做");
 const PIN: Button = Button::new(Action::Pin, Icon::Pin, "贴到桌面");
@@ -65,7 +61,7 @@ const MORE: Button = Button::new(Action::More, Icon::More, "更多工具");
 
 const FULL: ToolRow = ToolRow {
     buttons: &[
-        PIN, COPY, SAVE, RECT, ELLIPSE, BRUSH, TEXT, ARROW, OCR, MOSAIC, SELECT, COVER, QR, REDACT,
+        PIN, COPY, SAVE, RECT, ELLIPSE, BRUSH, TEXT, ARROW, OCR, MOSAIC, SELECT, COVER, QR, SCROLL,
         UNDO, REDO, CLOSE,
     ],
     divider_before: &[RECT.action, COVER.action, UNDO.action],
@@ -81,7 +77,7 @@ const PRIMARY: ToolRow = ToolRow {
     first_id: 0,
 };
 const EXTRA: ToolRow = ToolRow {
-    buttons: &[COVER, QR, REDACT, UNDO, REDO, CLOSE],
+    buttons: &[COVER, QR, SCROLL, UNDO, REDO, CLOSE],
     divider_before: &[UNDO.action, CLOSE.action],
     first_id: PRIMARY.buttons.len(),
 };
@@ -105,6 +101,17 @@ impl ToolRow {
             .iter()
             .any(|button| button.action == Action::More)
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn icon_for_action(action: Action) -> Option<Icon> {
+    if action == Action::Pick {
+        return Some(Icon::ColorPicker);
+    }
+    FULL.buttons
+        .iter()
+        .find(|button| button.action == action)
+        .map(|button| button.icon)
 }
 
 fn tooltip(button: &Button) -> String {
@@ -159,6 +166,11 @@ impl Placement {
         } else {
             screen.height - height - BOTTOM_MARGIN
         };
+        // In long-image detail mode a crop can scroll completely out of view.
+        let top = top.clamp(
+            SCREEN_MARGIN,
+            (screen.height - height - SCREEN_MARGIN).max(SCREEN_MARGIN),
+        );
         let tooltip_top = if top + height + 38. < screen.height {
             height + 6.
         } else {
@@ -197,7 +209,7 @@ impl Editor {
         if placement.top < bounds.bottom()
             && placement.top >= bounds.top()
             && let Some(draft) = &self.pending_text
-            && draft.top() / viewport.scale[1] > height + 2. * SCREEN_MARGIN
+            && viewport.origin.y + draft.top() / viewport.scale[1] > height + 2. * SCREEN_MARGIN
         {
             placement.top = SCREEN_MARGIN;
             placement.tooltip_top = height + 6.;
@@ -233,11 +245,32 @@ impl Editor {
                     .child(if self.reader.is_some() && button.action == Action::Copy {
                         concat!("复制所选文字  ", primary_label!("C")).to_owned()
                     } else {
-                        tooltip(button)
+                        self.tool_label(button)
                     }),
             );
         }
         layer
+    }
+
+    fn tool_label(&self, button: &Button) -> String {
+        if button.action == Action::Scroll
+            && let Some(review) = self.review
+        {
+            let label = match review {
+                super::Review::Overview => "查看长图细节",
+                super::Review::Detail(_) => "长图全览",
+            };
+            return match bindings::key_label(Action::Scroll) {
+                Some(key) => format!("{label}  {key} / 空格"),
+                None => format!("{label}  空格"),
+            };
+        }
+        if button.action == Action::Scroll
+            && let Some(reason) = self.scroll_unavailable()
+        {
+            return reason.to_owned();
+        }
+        tooltip(button)
     }
 
     fn tool_row(&self, row: &ToolRow, cell: f32, cx: &Context<Self>) -> Div {
@@ -272,7 +305,11 @@ impl Editor {
         };
         let selected =
             action == active || (action == Action::More && (self.more || active == COVER.action));
-        let disabled = !crate::platform::SERVICES.supports(action)
+        let unavailable = (action == Action::Scroll)
+            .then(|| self.scroll_unavailable())
+            .flatten();
+        let disabled = unavailable.is_some()
+            || !crate::platform::SERVICES.supports(action)
             || (action == Action::Undo
                 && !self.annotations.can_undo()
                 && self.pending_text.is_none())
@@ -301,7 +338,7 @@ impl Editor {
             .text_color(rgb(color))
             .cursor_pointer()
             .rounded(px(6.))
-            .aria_label(tooltip(&button))
+            .aria_label(self.tool_label(&button))
             .when(selected, |b| b.bg(rgba(0xFFFFFF22)))
             .when(action == Action::Copy, |b| b.bg(rgb(ACCENT)))
             .hover(|s| s.bg(rgba(hover)))
@@ -409,7 +446,7 @@ mod tests {
         }
         assert_eq!(&PRIMARY.buttons[expected.len()..], &[MORE]);
         assert_eq!(&FULL.buttons[expected.len()..], EXTRA.buttons);
-        assert_eq!(EXTRA.buttons, &[COVER, QR, REDACT, UNDO, REDO, CLOSE]);
+        assert_eq!(EXTRA.buttons, &[COVER, QR, SCROLL, UNDO, REDO, CLOSE]);
     }
 
     #[test]
@@ -437,6 +474,16 @@ mod tests {
             Placement::for_selection(full_screen, &screen, BAR_HEIGHT).top,
             490.
         );
+    }
+
+    #[test]
+    fn long_image_toolbar_remains_reachable_when_crop_scrolls_offscreen() {
+        let viewport = Viewport::new(size(1120., 700.), [1120, 700], false);
+        for y in [-2000., -360., 123., 700., 1300.] {
+            let crop = Bounds::new(point(250., y), size(120., 340.));
+            let bar = Placement::for_selection(crop, &viewport, BAR_HEIGHT);
+            assert!(bar.top >= 0. && bar.top + BAR_HEIGHT <= viewport.size.height);
+        }
     }
 
     #[test]
@@ -469,7 +516,7 @@ mod tests {
 
     #[test]
     fn tooltip_and_command_dispatch_agree_on_platform_support() {
-        for button in [&TEXT, &OCR, &PIN] {
+        for button in [&TEXT, &OCR, &PIN, &SCROLL] {
             let enabled = crate::platform::SERVICES.supports(button.action);
             assert!(enabled);
             assert_eq!(tooltip(button).contains("暂未支持"), !enabled);

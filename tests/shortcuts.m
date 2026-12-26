@@ -214,6 +214,86 @@ static void testAssignments(void) {
     systemKey = editorKey = occupiedKey = nil;
 }
 
+static void testOptionalRecommendations(void) {
+    NSArray *titles = @[@"自由截图", @"剪贴板贴图", @"隐藏或恢复贴图", @"OCR 识别文字",
+                        @"文字标注", @"截图贴图", @"截图保存", @"截图复制", @"全屏截图",
+                        @"屏幕取色", @"读取二维码", @"长截图", @"截图历史"];
+    NSArray *suggestions = @[@"", @"", @"", @"ctrl-alt-o", @"ctrl-alt-t", @"ctrl-alt-p",
+                             @"ctrl-alt-s", @"ctrl-alt-c", @"ctrl-shift-1", @"ctrl-alt-i",
+                             @"ctrl-alt-q", @"ctrl-alt-l", @"ctrl-alt-r"];
+    SRShortcuts *keys = start();
+    assert([keys.actionTitles isEqual:titles]);
+    assert(!SRRecommendedChord((SRShortcutAction)UINT_MAX).length);
+    for (unsigned i = 0; i < titles.count; ++i) {
+        NSString *chord = SRRecommendedChord(i);
+        assert([chord isEqual:suggestions[i]]);
+        if (!chord.length) continue;
+        assert(![keys defaultBindingAtIndex:i].length && ![keys bindingAtIndex:i].length);
+        assert(!registration(chord).id);
+        assert([keys setBinding:chord atIndex:i error:NULL]);
+        assert(trigger(registration(chord)) == noErr && receiver.action == i);
+    }
+    assert(defaults.saved.count == 10);
+    stop(keys);
+    keys = start();
+    SRShortcuts *mirror = [[SRShortcuts alloc] initWithDefaults:nil];
+    assert([mirror applySnapshot:keys.snapshot]);
+    for (unsigned i = SROCRKey; i <= SRHistoryKey; ++i) {
+        assert([[mirror activeBindingAtIndex:i] isEqual:suggestions[i]]);
+        assert(trigger(registration(suggestions[i])) == noErr && receiver.action == i);
+    }
+    assert([keys restoreDefaults]);
+    assert(!defaults.saved);
+    for (unsigned i = SROCRKey; i <= SRHistoryKey; ++i) {
+        assert(![keys bindingAtIndex:i].length && !registration(suggestions[i]).id);
+    }
+    stop(keys);
+}
+
+static void testOptionalKeyConflicts(void) {
+    defaults.saved = @{@"history": @"ctrl-alt-p", @"ocr": @"ctrl-alt-2", @"scroll": @"f9"};
+    systemKey = @"ctrl-1";
+    SRShortcuts *keys = start();
+    assert([keys statusAtIndex:SRCaptureKey] == SRShortcutUnavailable);
+    assert(trigger(registration(@"ctrl-alt-2")) == noErr && receiver.action == SROCRKey);
+    assert(![keys setBinding:SRRecommendedChord(SRPinKey) atIndex:SRPinKey error:NULL]);
+    assert(trigger(registration(@"ctrl-alt-p")) == noErr && receiver.action == SRHistoryKey);
+
+    NSDictionary *before = defaults.saved;
+    NSString *chord = SRRecommendedChord(SRScrollKey);
+    systemKey = chord;
+    assert(![keys setBinding:chord atIndex:SRScrollKey error:NULL]);
+    systemKey = nil;
+    editorKey = chord;
+    assert(![keys setBinding:chord atIndex:SRScrollKey error:NULL]);
+    editorKey = nil;
+    occupiedKey = chord;
+    assert(![keys setBinding:chord atIndex:SRScrollKey error:NULL]);
+    occupiedKey = nil;
+    assert([before isEqual:defaults.saved] && !registration(chord).id);
+    assert(trigger(registration(@"f9")) == noErr && receiver.action == SRScrollKey);
+    stop(keys);
+}
+
+static void testStandardEditingKeys(void) {
+    // Even if no local action owns these keys, keep them available in other
+    // apps. An existing explicit override survives unrelated settings edits.
+    defaults.saved = @{@"ocr": @"cmd-c"};
+    SRShortcuts *keys = start();
+    assert(trigger(registration(@"cmd-c")) == noErr && receiver.action == SROCRKey);
+    assert([keys setBinding:@"ctrl-alt-p" atIndex:SRPinKey error:NULL]);
+    assert([defaults.saved[@"ocr"] isEqual:@"cmd-c"]);
+    assert([keys setBinding:@"" atIndex:SROCRKey error:NULL]);
+    for (NSString *chord in @[@"cmd-c", @"cmd-s", @"cmd-z", @"shift-cmd-z"]) {
+        NSString *problem = nil;
+        assert(![keys setBinding:chord atIndex:SRPinKey error:&problem]);
+        assert(problem.length && !registration(chord).id);
+        assert(trigger(registration(@"ctrl-alt-p")) == noErr && receiver.action == SRPinKey);
+    }
+    assert([keys restoreDefaults]);
+    stop(keys);
+}
+
 static void testInvalidPreferences(void) {
     defaults.saved = @{@"capture": @"cmd-q", @"clipboard": @13, @"ocr": @"ctrl-esc",
                        @"save": @"cmd-y", @"history": @"shift-cmd-x"};
@@ -325,11 +405,14 @@ int main(void) {
         defaults = [MemoryDefaults new];
         testKeyNames();
         testAssignments();
+        testOptionalRecommendations();
+        testOptionalKeyConflicts();
+        testStandardEditingKeys();
         testInvalidPreferences();
         testBackupAndSharing();
         testCaptureProbe();
         testSessionSnapshot();
-        puts("PASS: global shortcuts, recording tokens, defaults, conflicts, shared keys and session snapshots");
+        puts("PASS: global shortcuts, opt-in recommendations, recording tokens, defaults, conflicts, shared keys and session snapshots");
     }
     return 0;
 }

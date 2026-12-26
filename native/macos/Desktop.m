@@ -30,7 +30,7 @@ static const SRMenuCommand commandForKey[] = {
     [SRFullKey] = SRMenuFull,
     [SRColorKey] = SRMenuColor,
     [SRQRKey] = SRMenuQR,
-    [SRRedactKey] = SRMenuRedact,
+    [SRScrollKey] = SRMenuScroll,
     [SRHistoryKey] = SRMenuHistory,
 };
 
@@ -172,7 +172,7 @@ static const SRMenuCommand commandForKey[] = {
     [self addAction:SRFullKey toMenu:menu title:@"全屏截图" symbol:@"display"];
     [self addAction:SRColorKey toMenu:menu title:@"屏幕取色" symbol:@"eyedropper"];
     [self addAction:SRQRKey toMenu:menu title:@"识别二维码" symbol:@"qrcode.viewfinder"];
-    [self addAction:SRRedactKey toMenu:menu title:@"隐私遮盖" symbol:@"shield.lefthalf.filled"];
+    [self addAction:SRScrollKey toMenu:menu title:@"长截图" symbol:@"arrow.up.and.down.square"];
     [menu addItem:NSMenuItem.separatorItem];
     [self addAction:SRHistoryKey toMenu:menu title:@"截图历史" symbol:@"clock"];
     SRAddMenuItem(menu, @"示例练习", @"photo", self, @selector(command:)).tag = SRMenuPractice;
@@ -317,7 +317,7 @@ static NSRect SRPinFrame(NSRect display, double x, double y, double width, doubl
 
 // False leaves the editor and history untouched. A disconnected display must
 // never redirect the selected pixels to another screen without user intent.
-bool sr_pin(CGDataProviderRef provider, uint32_t w, uint32_t h, uint32_t display_id,
+bool sr_pin(CGDataProviderRef provider, uint32_t w, uint32_t h, bool bgra, uint32_t display_id,
             double x, double y, double point_width, double point_height, void *sourceView) {
     SRPinController *pins = desktop.pins ?: measurementPins;
     if (!pins || !provider || !w || !h) return false;
@@ -330,7 +330,7 @@ bool sr_pin(CGDataProviderRef provider, uint32_t w, uint32_t h, uint32_t display
         }
         if (NSIsEmptyRect(frame)) return false;
     }
-    CGImageRef image = SRCreatePinImage(provider, w, h);
+    CGImageRef image = SRCreatePinImage(provider, w, h, bgra);
     if (!image) return false;
     // Borrow GPUI's NSView only for this call. The pending focus operation
     // keeps a weak reference to its window, never the borrowed pointer.

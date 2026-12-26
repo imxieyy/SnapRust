@@ -1,5 +1,4 @@
 #import "SnapRust.h"
-#import "ImageBuffers.h"
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
@@ -158,36 +157,6 @@ void sr_launcher_tips(void *view, const float (*spans)[2], const char *const *la
         NSToolTipTag tag = [content addToolTipRect:area owner:hints userData:NULL];
         hints.labels[@(tag)] = [NSString stringWithUTF8String:labels[i]];
     }
-}
-
-// GPUI tints the symbol using the alpha channel of this bitmap.
-bool sr_symbol(const char *name, uint8_t *buffer, int side) {
-    NSString *symbolName = [NSString stringWithUTF8String:name];
-    NSImage *symbol = [NSImage imageWithSystemSymbolName:symbolName accessibilityDescription:nil];
-    if (!symbol) return false;
-
-    const CGFloat padding = 1;
-    NSInteger stride = (NSInteger)side * SRPixelBytes;
-    NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc]
-        initWithBitmapDataPlanes:NULL
-                     pixelsWide:side
-                     pixelsHigh:side
-                  bitsPerSample:SRChannelBits
-                samplesPerPixel:SRChannelsPerPixel
-                       hasAlpha:YES
-                       isPlanar:NO
-                 colorSpaceName:NSDeviceRGBColorSpace
-                    bytesPerRow:stride
-                   bitsPerPixel:SRPixelBits];
-    [NSGraphicsContext saveGraphicsState];
-    NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap];
-    CGFloat scale = (side - 2 * padding) / MAX(symbol.size.width, symbol.size.height);
-    CGFloat width = symbol.size.width * scale;
-    CGFloat height = symbol.size.height * scale;
-    [symbol drawInRect:NSMakeRect((side - width) / 2, (side - height) / 2, width, height)];
-    [NSGraphicsContext restoreGraphicsState];
-    memcpy(buffer, bitmap.bitmapData, stride * side);
-    return true;
 }
 
 // Store only explicit editor overrides. An empty string means "unbound";

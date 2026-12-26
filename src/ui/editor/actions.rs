@@ -47,6 +47,9 @@ impl Editor {
     }
 
     pub(super) fn action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scrolling() {
+            return;
+        }
         if !platform::SERVICES.supports(action) {
             self.notice = "当前平台暂未提供此工具".into();
             cx.notify();
@@ -105,6 +108,7 @@ impl Editor {
                 self.annotations.redo();
                 self.invalidate_selection();
             }
+            Action::Scroll => self.start_scroll(window, cx),
             Action::Pin => self.pin_selection(window),
             Action::Save => {
                 self.crop = Some(self.selection_or_target());

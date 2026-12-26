@@ -8,6 +8,7 @@ use image::{Rgba, RgbaImage};
 use snaprust_core::frame::BgraFrame;
 use std::sync::Arc;
 
+#[derive(Clone)]
 enum Backing {
     #[cfg(target_os = "macos")]
     Surface(Arc<Surface>),
@@ -24,6 +25,8 @@ impl AsRef<[u8]> for Backing {
     }
 }
 
+/// Clones share the immutable surface or texture, including the original stride.
+#[derive(Clone)]
 pub struct FrozenFrame(BgraFrame<Backing>);
 
 impl From<RgbaImage> for FrozenFrame {

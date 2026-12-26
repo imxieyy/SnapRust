@@ -3,63 +3,17 @@
 pub(crate) mod editor;
 #[cfg(target_os = "macos")]
 pub(crate) mod home;
-pub(crate) mod icons;
+mod icons;
+pub use icons::Icon;
 #[cfg(all(feature = "visual-test", target_os = "macos"))]
 pub(crate) mod visual;
 
-use crate::platform;
-use gpui::{AnyElement, RenderImage};
+use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use std::sync::Arc;
 
 pub const ACCENT: u32 = 0x2268D8;
 pub const WHITE: u32 = 0xFFFFFF;
-
-/// Each backend maps tool names to shared artwork or native symbols.
-#[cfg_attr(
-    windows,
-    expect(dead_code, reason = "The launcher and history are macOS-only for now")
-)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Icon {
-    Capture,
-    Ocr,
-    AnnotateText,
-    Pin,
-    Save,
-    Copy,
-    FullScreen,
-    ColorPicker,
-    Qr,
-    Privacy,
-    PinClipboard,
-    TogglePins,
-    History,
-    Settings,
-    Grip,
-    More,
-    Close,
-    Move,
-    Rectangle,
-    Ellipse,
-    Arrow,
-    Brush,
-    Mosaic,
-    Cover,
-    Redact,
-    Undo,
-    Redo,
-    Practice,
-    EmptyHistory,
-    ClearHistory,
-    Back,
-}
-
-impl Icon {
-    pub fn element(self, color: u32, side: f32) -> AnyElement {
-        platform::icon(self, color, side)
-    }
-}
 
 /// The launcher and selection toolbar send different actions but share the
 /// same icon-only presentation and use the tooltip as the accessibility label.

@@ -1,6 +1,6 @@
-//! WinRT OCR and optional face detection operate on local Gray8 pixels.
+//! WinRT OCR operates on local Gray8 pixels.
 //! All WinRT objects live on a worker until the last result has been read.
-use super::{Answer, FAILED, Recognition, RecognitionKind, Rect, privacy};
+use super::{Answer, FAILED, Recognition, RecognitionKind, Rect};
 use image::{GrayImage, imageops};
 use std::{
     sync::mpsc,
@@ -8,7 +8,7 @@ use std::{
 };
 use windows::{
     Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
-    Media::{FaceAnalysis::FaceDetector, Ocr::OcrEngine},
+    Media::Ocr::OcrEngine,
     Storage::Streams::DataWriter,
     Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
     core::RuntimeType,
@@ -107,36 +107,20 @@ fn run(gray: GrayImage, kind: RecognitionKind) -> Result<Recognition, Failure> {
             continue;
         }
         let words = line.Words()?;
-        let mut fragments = Vec::new();
         for j in 0..words.Size()? {
             let word = words.GetAt(j)?;
             let bounds = word.BoundingRect()?;
             let Some(rect) = clip([bounds.X, bounds.Y, bounds.Width, bounds.Height], size) else {
                 continue;
             };
-            if kind == RecognitionKind::Layout {
-                // Geometry only. Never request, cache or deliver any text
-                // from a layout operation. The editor applies the crop origin.
-                boxes.push(rect);
-            } else {
-                fragments.push((word.Text()?.to_string(), rect));
-            }
-        }
-        if !fragments.is_empty() {
-            privacy::add_matches(&fragments, size, &mut boxes);
+            // Layout requests never deliver a transcript to the editor.
+            boxes.push(rect);
         }
     }
     match kind {
         RecognitionKind::Layout => Ok(Recognition::Layout(boxes)),
         RecognitionKind::Text if !text.is_empty() => {
             Ok(Recognition::Text(text.join("\n").replace('\0', "�")))
-        }
-        RecognitionKind::Sensitive => {
-            add_faces(&bitmap, deadline, size, &mut boxes)?;
-            if boxes.is_empty() {
-                return Err(Failure("未发现敏感信息，请检查并手动遮盖遗漏处。"));
-            }
-            Ok(Recognition::Sensitive(boxes))
         }
         _ => Err(Failure("未识别到文字，请框选更清晰的文字。")),
     }
@@ -163,31 +147,6 @@ fn bitmap(gray: GrayImage, limit: u32) -> Result<SoftwareBitmap, Failure> {
         width as i32,
         height as i32,
     )?)
-}
-
-fn add_faces(
-    bitmap: &SoftwareBitmap,
-    deadline: Instant,
-    size: (u32, u32),
-    boxes: &mut Vec<Rect>,
-) -> Result<(), Failure> {
-    if !FaceDetector::IsSupported().unwrap_or(false)
-        || !FaceDetector::IsBitmapPixelFormatSupported(BitmapPixelFormat::Gray8).unwrap_or(false)
-    {
-        return Ok(());
-    }
-    let detector = wait(FaceDetector::CreateAsync()?, deadline)?;
-    let faces = wait(detector.DetectFacesAsync(bitmap)?, deadline)?;
-    for i in 0..faces.Size()? {
-        let b = faces.GetAt(i)?.FaceBox()?;
-        if let Some(rect) = clip(
-            [b.X as f32, b.Y as f32, b.Width as f32, b.Height as f32],
-            size,
-        ) {
-            boxes.push(privacy::pad(rect, size, 0.18));
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn clip([x, y, w, h]: [f32; 4], (width, height): (u32, u32)) -> Option<Rect> {

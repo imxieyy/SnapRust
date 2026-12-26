@@ -66,6 +66,42 @@ extern "C" fn sr_editor_key_count() -> i32 {
     bindings::COUNT as i32
 }
 
+fn editor_row(row: i32) -> Option<(&'static str, usize)> {
+    let mut row = usize::try_from(row).ok()?;
+    for &(section, indices) in bindings::sections() {
+        if let Some(&index) = indices.get(row) {
+            return Some((section, index));
+        }
+        row -= indices.len();
+    }
+    None
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn sr_editor_key_index(row: i32) -> i32 {
+    editor_row(row).map_or(-1, |(_, index)| index as i32)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn sr_editor_key_section(row: i32) -> *const c_char {
+    reply(editor_row(row).map_or("", |(section, _)| section))
+}
+
+// AppKit copies the UTF-8 SVG immediately on the main thread. The settings
+// page and toolbar use the same icon even when an action gets a new key.
+#[unsafe(no_mangle)]
+extern "C" fn sr_shortcut_icon(editor: bool, index: i32) -> *const c_char {
+    let icon = if editor {
+        bindings::icon(index as usize)
+    } else {
+        crate::ui::home::shortcut_icon(index)
+    };
+    reply(
+        icon.and_then(|i| std::str::from_utf8(i.artwork()).ok())
+            .unwrap_or(""),
+    )
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn sr_editor_key_title(index: i32) -> *const c_char {
     reply(bindings::title(index as usize))
@@ -101,6 +137,32 @@ extern "C" fn sr_editor_key_reset() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_rows_resolve_to_live_toolbar_icons() {
+        assert_eq!(sr_editor_key_index(-1), -1);
+        assert_eq!(sr_editor_key_index(sr_editor_key_count()), -1);
+        for row in 0..sr_editor_key_count() {
+            let index = sr_editor_key_index(row);
+            assert!(
+                !unsafe { read(sr_editor_key_section(row)) }
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                unsafe { read(sr_shortcut_icon(true, index)) }
+                    .unwrap()
+                    .starts_with("<svg")
+            );
+        }
+        for index in 0..GLOBAL_COUNT {
+            assert!(
+                unsafe { read(sr_shortcut_icon(false, index)) }
+                    .unwrap()
+                    .starts_with("<svg")
+            );
+        }
+    }
 
     #[test]
     fn editor_bridge_distinguishes_clear_from_reset() {

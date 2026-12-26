@@ -3,7 +3,6 @@
 use crate::{
     capture::Capture,
     events::{self, Command, EditorReply, Event, Recognition, Shortcut},
-    selection,
     ui::editor::{Editor, StartMode},
     ui::home,
 };
@@ -18,18 +17,24 @@ fn render<T: Render + 'static>(handle: WindowHandle<T>, cx: &mut AsyncApp, name:
         .update(cx, |_, window, _| {
             let frame = window.render_to_image().expect("offscreen GPU rendering");
             assert!(frame.width() > 100 && frame.height() >= 38);
-            let target = std::env::var_os("CARGO_TARGET_DIR")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| "target".into());
-            std::fs::create_dir_all(&target).unwrap();
-            frame.save(target.join(format!("{name}.png"))).unwrap();
+            frame
+                .save(output_dir().join(format!("{name}.png")))
+                .unwrap();
             window.remove_window();
         })
         .unwrap();
 }
 
+fn output_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "target".into())
+}
+
 pub fn run(cx: &mut App) {
     cx.set_activation_policy(ActivationPolicy::Accessory);
+    std::fs::create_dir_all(output_dir()).unwrap();
+    crate::platform::render_shortcuts(&output_dir());
     cx.spawn(async move |cx| {
         let events = events::channel();
         exercise_launcher(cx, &events).await;
@@ -37,7 +42,7 @@ pub fn run(cx: &mut App) {
         exercise_modes(cx, &events).await;
         exercise_region(cx, &events).await;
         println!(
-            "All 14 launcher actions, 10 editor modes, region capture, toolbar, inline text, OCR, QR and redaction checks passed."
+            "All 14 launcher actions, 10 editor modes, shortcut settings, region capture, toolbar, inline text, OCR, QR and long-image review checks passed."
         );
         cx.update(|cx| cx.quit());
     })
@@ -159,7 +164,7 @@ async fn exercise_modes(cx: &mut AsyncApp, events: &async_channel::Receiver<Even
         StartMode::Ocr,
         StartMode::AnnotateText,
         StartMode::Qr,
-        StartMode::Redact,
+        StartMode::Scroll,
     ] {
         let editor = cx
             .open_window(options_for(1120., 700.), move |window, cx| {
@@ -186,6 +191,11 @@ async fn exercise_modes(cx: &mut AsyncApp, events: &async_channel::Receiver<Even
                 })
                 .unwrap();
         }
+        if mode == StartMode::Scroll {
+            editor
+                .update(cx, |view, window, cx| view.check_scroll_review(window, cx))
+                .unwrap();
+        }
         if mode == StartMode::AnnotateText {
             click(editor.into(), cx, 410., 305.);
             editor
@@ -193,7 +203,7 @@ async fn exercise_modes(cx: &mut AsyncApp, events: &async_channel::Receiver<Even
                 .unwrap();
             exercise_inline_text(editor, cx, events).await;
         }
-        if matches!(mode, StartMode::Ocr | StartMode::Qr | StartMode::Redact) {
+        if matches!(mode, StartMode::Ocr | StartMode::Qr) {
             click(editor.into(), cx, 410., 305.);
             if mode == StartMode::Ocr {
                 editor.update(cx, |v, _, _| v.check_reading()).unwrap();
@@ -402,7 +412,7 @@ fn verify_home(
         (264., Command::Capture(Full)),
         (300., Command::Capture(Color)),
         (336., Command::Capture(Qr)),
-        (372., Command::Capture(Redact)),
+        (372., Command::Capture(Scroll)),
         (413., Command::PinClipboard),
         (449., Command::TogglePins),
         (485., Command::History),
@@ -478,11 +488,6 @@ async fn verify_vision(
             text.contains("青岛") && text.contains("威海") && text.contains("COASTAL EXPRESS")
         ),
         (StartMode::Qr, Recognition::Qr(text)) => assert_eq!(text, "SNAPRUST DEMO D2637 03-08A"),
-        (StartMode::Redact, Recognition::Sensitive(boxes)) => assert!(
-            boxes
-                .iter()
-                .any(|rect| selection::contains(*rect, [540, 630]))
-        ),
         _ => panic!("Vision returned a different result type than requested"),
     }
     result

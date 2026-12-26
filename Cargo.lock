@@ -4656,12 +4656,12 @@ version = "1.0.0"
 dependencies = [
  "async-channel",
  "cc",
+ "futures-lite",
  "gpui",
  "gpui_platform",
  "image",
  "libc",
  "raw-window-handle",
- "regex",
  "rqrr",
  "serde",
  "serde_json",

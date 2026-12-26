@@ -24,8 +24,8 @@ static NSRect SRFittedFrame(CGImageRef image, NSRect available, CGFloat backing)
                       round((NSMidY(available) - h / 2) * backing) / backing, w, h);
 }
 
-CGImageRef SRCreatePinImage(CGDataProviderRef provider, uint32_t w, uint32_t h) {
-    return SRImageWithProvider(provider, w, h, false);
+CGImageRef SRCreatePinImage(CGDataProviderRef provider, uint32_t w, uint32_t h, bool bgra) {
+    return SRImageWithProvider(provider, w, h, bgra);
 }
 
 static NSData *SRPNGData(CGImageRef image) {

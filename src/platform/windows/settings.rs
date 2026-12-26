@@ -69,14 +69,21 @@ pub(crate) fn snapshot() -> String {
     let mut line = global.clone();
     for i in 0..bindings::COUNT {
         line.push(',');
-        let chord = bindings::binding(i);
-        // Hand-edited preferences can contain an unavailable global key.
-        if chord != global && chord != keys::CAPTURE {
-            line.push_str(&chord);
-        }
+        line.push_str(&editor_chord(i, &global));
     }
     debug_assert!(line.len() < SNAPSHOT_LIMIT);
     line
+}
+
+// A hand-edited file might assign the global shortcut to an editor tool.
+// Both the settings list and the UI process must show that key as unavailable.
+fn editor_chord(index: usize, global: &str) -> String {
+    let chord = bindings::binding(index);
+    if chord == global || chord == keys::CAPTURE {
+        String::new()
+    } else {
+        chord
+    }
 }
 
 fn parse_snapshot(line: &str) -> Option<Map> {
@@ -198,17 +205,69 @@ pub(super) fn current(row: usize) -> String {
     if row == 0 {
         capture()
     } else {
-        bindings::binding(row - 1)
+        editor_chord(row - 1, &capture())
     }
 }
 
+pub(super) fn default_chord(row: usize) -> &'static str {
+    match row {
+        0 => keys::CAPTURE,
+        _ => bindings::default_binding(row - 1),
+    }
+}
+
+// Input is editable text on Windows. Accept modifiers in the order the user
+// types them, but store and compare only the canonical GPUI chord order.
+fn normalize(input: &str) -> Result<String, &'static str> {
+    let input = input.trim().to_ascii_lowercase();
+    if input.is_empty() {
+        return Ok(input);
+    }
+    let mut parts = input.split(['+', '-', '＋']).map(str::trim);
+    let key = parts.next_back().unwrap_or_default();
+    if key.is_empty() {
+        return Err("请在修饰键后输入字母、数字或功能键。");
+    }
+    let mut modifiers = [false; keys::MODIFIERS.len()];
+    for name in parts {
+        let name = match name {
+            "control" => "ctrl",
+            "windows" => "win",
+            other => other,
+        };
+        let index = keys::MODIFIERS
+            .iter()
+            .position(|(prefix, _)| prefix.strip_suffix('-') == Some(name))
+            .ok_or("组合键格式不正确，例如 Ctrl+Shift+X。")?;
+        if modifiers[index] {
+            return Err("同一个修饰键只能使用一次。");
+        }
+        modifiers[index] = true;
+    }
+    let mut chord = String::new();
+    for ((prefix, _), pressed) in keys::MODIFIERS.into_iter().zip(modifiers) {
+        if pressed {
+            chord.push_str(prefix);
+        }
+    }
+    chord.push_str(key);
+    Ok(chord)
+}
+
 fn update_capture(chord: &str) -> Result<(), String> {
+    // Ctrl+1 always belongs to capture. An invalid legacy editor entry is
+    // already suppressed in the UI and must not prevent restoring defaults.
+    if chord != keys::CAPTURE
+        && let Some(index) = (0..bindings::COUNT).find(|&i| bindings::binding(i) == chord)
+    {
+        return Err(format!(
+            "该组合已用于编辑器「{}」，请换一个。",
+            bindings::title(index)
+        ));
+    }
     let Some((mods, key)) = global(chord) else {
         return Err("请用 Ctrl 或 Alt 搭配字母、数字或 F1 至 F11，并避开常用快捷键。".into());
     };
-    if (0..bindings::COUNT).any(|i| bindings::binding(i) == chord) {
-        return Err("该组合由编辑器或系统使用，请换一个。".into());
-    }
     if !tray::change_hotkey(mods, key, chord == capture()) {
         return Err("快捷键已被占用，请更换或释放后再试。".into());
     }
@@ -217,32 +276,91 @@ fn update_capture(chord: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn apply(row: usize, input: &str, reset: bool) -> Result<(), String> {
-    let chord = input
-        .trim()
-        .replace(' ', "")
-        .replace('+', "-")
-        .to_ascii_lowercase();
+pub(super) fn apply(row: usize, input: &str, reset: bool) -> Result<&'static str, String> {
     if reset {
-        if (0..bindings::COUNT).any(|i| bindings::binding(i) == keys::CAPTURE) {
-            return Err("请先清除编辑器占用的 Ctrl+1。".into());
-        }
         update_capture(keys::CAPTURE)?;
         bindings::reset();
-    } else if row == 0 {
-        update_capture(&chord)?;
     } else {
-        if chord == keys::CAPTURE {
-            return Err("Ctrl+1 是默认截图键，请换一个。".into());
+        let chord = normalize(input)?;
+        if row == 0 {
+            if chord.is_empty() {
+                return Err("全局截图键不能为空，可点击「恢复此项」使用 Ctrl+1。".into());
+            }
+            update_capture(&chord)?;
+        } else {
+            if chord == keys::CAPTURE {
+                return Err("Ctrl+1 是默认截图键，请换一个。".into());
+            }
+            bindings::set(row - 1, &chord)?;
         }
-        bindings::set(row - 1, &chord)?;
     }
-    persist().map_err(|_| "已在本次运行中生效。请检查本地应用数据目录的写入权限。".to_owned())
+    // A failed disk write still changes the live settings and the snapshot
+    // sent to the editor. Refresh the displayed bindings in both cases.
+    Ok(if persist().is_err() {
+        "仅本次运行生效。请检查本地应用数据目录的写入权限。"
+    } else if reset {
+        "已恢复全部默认值。"
+    } else {
+        "快捷键已保存。"
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_modifiers_use_the_same_order_as_dispatch_and_storage() {
+        for chord in [
+            "Shift+Ctrl+X",
+            "CONTROL + Shift + x",
+            "ctrl-shift-x",
+            "Shift＋Ctrl＋X",
+        ] {
+            assert_eq!(normalize(chord), Ok("ctrl-shift-x".into()));
+        }
+        assert_eq!(
+            normalize("Shift+Alt+Ctrl+F11"),
+            Ok("ctrl-alt-shift-f11".into())
+        );
+        assert_eq!(normalize(" Windows + Alt + T "), Ok("alt-win-t".into()));
+        assert_eq!(normalize("L"), Ok("l".into()));
+        assert_eq!(normalize("   "), Ok(String::new()));
+        for bad in [
+            "Ctrl+Control+S",
+            "Shift+Shift+Q",
+            "Ctrl++X",
+            "Ctrl+",
+            "+R",
+            "foo+K",
+        ] {
+            assert!(normalize(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn invalid_keys_and_reordered_conflicts_preserve_existing_bindings() {
+        let original = snapshot();
+        assert!(apply(0, "", false).is_err());
+        for bad in ["Ctrl+1", "Alt+F4", "Shift+Ctrl+Z", "Ctrl+W", "X"] {
+            assert!(apply(1, bad, false).is_err(), "{bad}");
+        }
+        assert_eq!(snapshot(), original);
+    }
+
+    #[test]
+    fn settings_and_snapshot_agree_on_unavailable_editor_shortcuts() {
+        write("capture", Some("ctrl-alt-f11"));
+        write("select", Some("ctrl-alt-f11"));
+        write("rectangle", Some("ctrl-1"));
+        bindings::reload();
+        assert_eq!(current(0), "ctrl-alt-f11");
+        assert_eq!(current(1), "");
+        assert_eq!(current(2), "");
+        assert!(snapshot().starts_with("ctrl-alt-f11,,,"));
+        VALUES.take();
+        bindings::reset();
+    }
 
     #[test]
     fn snapshot_preserves_unsaved_swaps_and_empty_fields() {
@@ -302,6 +420,7 @@ mod tests {
             "ctrl-1",
             "f9",
             "ctrl-w",
+            "alt-f4",
             "f20",
             "Ctrl+X",
             "v\r",

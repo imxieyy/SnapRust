@@ -19,14 +19,15 @@ impl Preview {
         crop: Rect,
         marks: &[Mark],
         draft: Option<&Mark>,
-        pixel_aligned: bool,
+        local_patch: bool,
     ) -> Option<Self> {
         if marks.is_empty() && draft.is_none() {
             return None;
         }
-        // At fractional display scales keep one sampling grid. Otherwise a
-        // resampled patch could introduce seams at its edges.
-        let bounds = if pixel_aligned {
+        // Ordinary fractional displays keep a single sampling grid. For a
+        // fitted long image, limit uploads to the marked pixels at any zoom.
+        // Export always composites directly from the full resolution source.
+        let bounds = if local_patch {
             affected(crop, marks.iter().chain(draft))?
         } else {
             crop

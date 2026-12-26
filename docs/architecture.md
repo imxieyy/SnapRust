@@ -12,6 +12,7 @@ SnapRust 在同一个 Cargo 工作区维护两个包。[snaprust-core](../crates
 | Windows 桌面 | [windows/mod.rs](../src/platform/windows/mod.rs) → [session.rs](../src/platform/windows/session.rs) → [app/windows.rs](../src/app/windows.rs) | 托盘生命周期、按需启动的界面进程、单屏截图、对话框和导出回复 |
 | Windows 文件预览 | [app/file.rs](../src/app/file.rs) | 选取 PNG、后台解码、设置窗口尺寸 |
 | 共享交互 | [Editor](../src/ui/editor.rs)、[工具栏](../src/ui/editor/view/toolbar.rs)、[键盘](../src/ui/editor/keyboard.rs) | 维护本次编辑状态、显示预览、派发动作 |
+| 长截图 | [会话控制](../src/ui/editor/scroll.rs)、[平台回调](../src/platform/scroll.rs)、[拼接核心](../crates/snaprust-core/src/scroll.rs) | 固定选区采样、重叠校验、原图拼接、全览和细节切换 |
 | 共享核心 | [crates/snaprust-core](../crates/snaprust-core/src/lib.rs) | 选区几何、像素读写、标注合成、撤销、选字、历史与 PNG 输入输出 |
 
 [main.rs](../src/main.rs) 只调用 `platform::run()`。构建脚本读取 Cargo 提供的目标系统，因此在 Mac 上检查 Windows 目标时也会跳过 macOS 原生代码。平台相关的窗口句柄、系统 API 和回调约定留在各自的后端。
@@ -65,7 +66,7 @@ GPUI 的 `remove_window` 会安排稍后关闭原生窗口。如果在 Pin 的�
 - [识别工作线程](../src/platform/windows/recognition.rs) 在底图或已合成图片上提取灰度选区。Windows OCR 定位文字时调用本机识别引擎，应用只取单词框。拖选后识别选中的条带，全选和托盘独立 OCR 可进入[结果对话框](../src/platform/windows/dialogs.rs)。二维码在本地解码，链接不会自动打开。
 - [贴图窗口](../src/platform/windows/pin.rs) 独立持有合成图。Win32 按原始 RGBA 通道掩码绘制。焦点交接在编辑器关闭后进行，缩放、透明度和位置只影响显示。异步保存和复制按请求编号返回。
 - [剪贴板](../src/platform/windows/clipboard.rs) 在工作线程编码 PNG 并准备 DIB。主线程以仍存活的源窗口为所有者，打开后核对版本再发布。只有「从剪贴板贴图」读取图片，解码前关闭剪贴板。历史默认关闭，开启时只在内存中保留已输出的图片。
-- [快捷键设置](../src/platform/windows/settings.rs) 使用共享按键表。截图热键注册失败保留原键。仅持久化快捷键，截图和识别结果不写入配置。
+- [快捷键设置](../src/platform/windows/settings.rs) 与[原生列表](../src/platform/windows/dialogs/shortcuts.rs) 使用共享按键表。对话框按分组显示，用原始命令编号保存。修饰键输入顺序统一后再检测冲突。截图热键注册失败保留原键。仅持久化快捷键，截图和识别结果不写入配置。
 
 ## 编辑器如何决定执行哪个动作
 
@@ -86,9 +87,20 @@ GPUI 的 `remove_window` 会安排稍后关闭原生窗口。如果在 Pin 的�
 
 [编辑器按键表](../src/ui/editor/bindings.rs) 保存动作和稳定标识。[keys.rs](../src/platform/keys.rs) 定义默认组合、保留键和键帽显示规则。复制、保存、撤销分别使用 macOS 的 ⌘C、⌘S、⌘Z 和 Windows 的 Ctrl+C、Ctrl+S、Ctrl+Z。macOS 的全局截图组合仍是 Control + 1。
 
-macOS 的[快捷键设置](../native/macos/desktop/ShortcutSettings.m) 只在录制时接收按键，通过[快捷键桥接](../src/platform/macos/shortcuts.rs) 查询和修改编辑器按键。未设置使用默认值，显式清空则禁用。全局按键与编辑器按键都按 ctrl、alt、shift、cmd 的顺序序列化。全局组合由 [Shortcuts.m](../native/macos/desktop/Shortcuts.m) 向 Carbon 注册，成功取得新组合后再释放旧组合。
+编辑器按键表的 `sections()` 只决定显示分组，进程快照保持原有命令顺序。加载时优先保留显式配置，包括清空的按键。新默认键被占用时暂时不分配，释放占用后立即重新检查。收到快照时，已打开的编辑器刷新提示。
 
-按钮通过 [Icon](../src/ui/mod.rs) 表达用途。两个平台共用 [OCR、文字和马赛克图标](../src/ui/icons.rs)。[macOS](../src/platform/macos/icons.rs) 用 GPUI 绘制斜向图钉和箭头，其他系统图标采用 SF Symbols，按名称和颜色缓存。[Windows](../src/platform/windows/icons.rs) 使用 Segoe MDL2 Assets 绘制系统图标。两端共用[选区工具栏](../src/ui/editor/view/toolbar.rs)的排列和操作。
+macOS 的[快捷键设置](../native/macos/desktop/ShortcutSettings.m) 只在录制时接收按键。[列表与速查](../native/macos/desktop/ShortcutList.m) 通过[原生桥接](../src/platform/macos/shortcuts.rs) 取得编辑器分组、原始命令编号和工具栏 SVG。AppKit 在下一次桥接调用前复制字符串。全局按键与编辑器按键按 ctrl、alt、shift、cmd 的顺序序列化。[Shortcuts.m](../native/macos/desktop/Shortcuts.m) 区分自动默认键、备用键和用户手动启用的推荐键。修改绑定时先取得新注册，再释放旧组合。批量启用会逐项校验并跳过冲突，最后统一同步快照。
+
+浮动工具栏、选区工具栏、放大镜提示和历史面板共用 [Icon](../src/ui/icons.rs)。图标在编译时嵌入，采用同一套 24 × 24 坐标、圆角描边和比例。GPUI 按显示尺寸缓存 SVG 遮罩，再按按钮状态着色。两端共用[选区工具栏](../src/ui/editor/view/toolbar.rs)的排列和操作。
+
+## 手动滚动长截图
+
+1. 两端用 `Action::Scroll` 从已确认的桌面选区启动。macOS 浮动条和全局键还可用 `StartMode::Scroll` 先框选，编辑器可见后再启动。已有标注时要求先撤销，避免固定页脚移动后遮盖位置错误。
+2. [编辑器任务](../src/ui/editor/scroll.rs) 保留原图，取当前选区作为首帧。原生控制条暂时接管交互，页面由用户滚动。[Session](../src/platform/scroll.rs) 为每次操作分配独立编号与消息通道，一次只等待一帧。任务释放时撤销通道并清理控制条，迟到的帧不能进入下次截图。
+3. macOS 的 [ScrollCapture.m](../native/macos/ScrollCapture.m) 隐藏编辑器，显示可穿透鼠标的边框和独立工具条。[Capture.m](../native/macos/Capture.m) 用 `ScrollRegion` 复查会话和显示器，通过 ScreenCaptureKit 读取已确认的像素矩形。Windows 的 [控制条](../src/platform/windows/scroll.rs) 隐藏编辑器并检查捕获排除状态，[工作线程](../src/platform/windows/scroll/region.rs) 等待桌面合成后用 GDI 读取同一区域。
+4. [Stitcher](../crates/snaprust-core/src/scroll.rs) 每行抽样至多 128 列，跳过两侧窄边。精确和分桶后的颜色分别参与位移投票，再用原始采样值复核重叠，允许文字边缘有少量色差。静止行不参与移动区域的一致性检查。只接受唯一、向下且有足够细节的位移。沿匹配行保留旧图上段并拼入新图下段，使固定页脚只保留在末尾。颜色分桶不改变成图像素。
+5. `Added` 返回新增行数。`Unchanged` 和 `NoMatch` 保留上次成功结果，允许回滚重试。`Limit` 停止追加。初始区域至少 64 × 96 像素，成图单边不超过 16,000 像素，RGBA 数据最多 64 MiB。这个上限只计算成图像素，采样帧、原图和显存另计。
+6. 取消恢复原图。未达上限时，点击完成会再取一帧。约 60 秒无新增内容会自动结束。拼接成功后清除旧标注栈、窗口矩形和 OCR 缓存，以长图左上角为原点全选结果。[Review](../src/ui/editor/view.rs) 控制等比全览和可滚动的细节视图。空格和长截图按钮都能切换预览。裁剪、标注及导出始终使用原图坐标。
 
 ## 图像、坐标与撤销
 
@@ -101,13 +113,13 @@ macOS 的[快捷键设置](../native/macos/desktop/ShortcutSettings.m) 只在录
 
 `Rect` 的四个量按左、上、宽、高排列，右边界和下边界不包含在矩形中。两轴各自计算缩放比。例如 200 × 120 像素的图像占 100 × 60 逻辑点，选区 [50, 20, 60, 80] 的贴图位置与尺寸就是 [25, 10, 30, 40]。转换成 AppKit 坐标时还需要考虑显示器原点和 Y 轴方向。
 
-[Annotations](../crates/snaprust-core/src/annotations.rs) 按绘制顺序保存标注。一次自动遮盖可以新增多个框，撤销一次就能去掉整组。草稿仅参与预览。导出始终从原图合成，不包含工具栏、选区边框、缩放和面板透明度。[桌面合成入口](../src/paint.rs) 把平台的文字绘制函数传给[核心绘制逻辑](../crates/snaprust-core/src/paint.rs)，核心无需依赖系统字体接口。
+[Annotations](../crates/snaprust-core/src/annotations.rs) 按绘制顺序保存标注，以一次提交为单位撤销和重做。实色遮盖与马赛克由用户手动绘制，草稿仅参与预览。导出始终从原图合成，不包含工具栏、选区边框、缩放和面板透明度。[桌面合成入口](../src/paint.rs) 把平台的文字绘制函数传给[核心绘制逻辑](../crates/snaprust-core/src/paint.rs)，核心无需依赖系统字体接口。
 
 [Capture](../src/capture.rs) 记录原图尺寸和显示尺寸。[FrozenFrame](../src/frame.rs) 管理底图的所有权，内部的 [BgraFrame](../crates/snaprust-core/src/frame.rs) 只需只读的 BGRA 字节、宽高、行跨度和原点。行跨度包含行末填充。区域截图保留它在显示器上的原点，读像素或提交裁剪时才减去该偏移，贴图定位只换算单位。
 
 macOS 真实截图优先使用 [IOSurface](../src/platform/macos/surface.rs)，由 [Bridge.m](../native/macos/Bridge.m) 在 GPUI 交互层下方按原位置显示。合成器、取色器和 Vision 共用这份只读底图。更新选区或关闭窗口时移除旧底图，最后一个读者释放原生引用和读锁。创建或挂载失败时改用紧密排列的 GPUI 纹理。练习图和 Windows 文件预览都使用纹理。
 
-[Preview](../src/ui/editor/preview.rs) 在原图像素与设备像素对齐时只合成标注覆盖的矩形。macOS 的 [Text.m](../native/macos/Text.m) 为文字测量和导出使用同一套 Core Text 排版。预览把各行字形的实际边界向外扩展两个原图像素，覆盖抗锯齿边缘，再裁到选区。测量失败或像素未对齐时合成完整选区。
+[Preview](../src/ui/editor/preview.rs) 在原图像素与设备像素对齐时只合成标注覆盖的矩形。macOS 的 [Text.m](../native/macos/Text.m) 为文字测量和导出使用同一套 Core Text 排版。预览把各行字形的实际边界向外扩展两个原图像素，覆盖抗锯齿边缘，再裁到选区。普通截图的像素未对齐时合成完整选区，避免边缘错位。长图在两种缩放模式下都只上传标注范围，避免拖动时反复重绘整张长图。
 
 ## macOS 的文字标注与识别
 
@@ -116,7 +128,7 @@ macOS 真实截图优先使用 [IOSurface](../src/platform/macos/surface.rs)，�
 - **截图内 OCR** 由 [reader.rs](../src/ui/editor/reader.rs) 管理。Vision 只检测文字位置，[reading.rs](../crates/snaprust-core/src/reading.rs) 按行排列字块。松开鼠标后，只把选中的文字条带放在中性底色上交给 OCR。已标注时复用同一份合成结果，避免重新计算马赛克网格。⌘A 单独触发整个选区的识别。
 - [Dialogs.m](../native/macos/Dialogs.m) 使用无动画面板展示完整结果。关闭时释放文本。只将用户选中的子串返回 Rust，校验会话后写入剪贴板。
 
-[图像所有权](../src/platform/macos/pixels.rs) 通过 Core Graphics 数据提供者桥接。定位文字时，无标注的选区取自冻结图，有标注的选区先合成为 RGBA。贴图持有裁剪后的原图，最后一个使用者释放提供者时，回调会归还对应的 Rust 引用。
+[图像所有权](../src/platform/macos/pixels.rs) 通过 Core Graphics 数据提供者桥接。定位文字时，无标注的选区取自冻结图，有标注的选区先合成为 RGBA。普通贴图持有裁剪和标注后的 RGBA 图。未裁剪、无标注的整张长图贴图直接借用原始 BGRA 纹理，仅在打开历史时另做一份 RGBA 历史图。贴图和编辑器各自持有引用，最后一个使用者释放提供者时，回调会归还对应的 Rust 引用。
 
 [VisionBuffer.h](../native/macos/VisionBuffer.h) 统一管理文字定位和识别所用的 BGRA 像素缓冲。界面进程在 Vision 队列上把选区按原分辨率画入缓冲区，减少定位期间的临时内存。缓冲区准备失败时，仍可用原来的 CGImage 定位。
 
@@ -131,7 +143,7 @@ macOS 真实截图优先使用 [IOSurface](../src/platform/macos/surface.rs)，�
 - 进入独立 OCR 或截图内选字时，[Vision.m](../native/macos/Vision.m) 把准备请求放到串行队列。新进程先用 96 × 48 的白色缓冲让 Vision 加载模型。空白图不经过用户选区管道，结果也不发送给应用。直接提交的识别请求若没有可复用进程，会直接处理真实选区。
 - 界面进程收到结果后读取一次识别进程的物理占用。输入达到 2,097,152 像素或子进程超过 96 MiB 时，立即关闭输入端，减少与贴图和保存操作同时占用内存的时间。读不到计数器时沿用原来的像素阈值。阈值只决定是否复用，无法限制 Vision 运行中的峰值。
 - 回收后 3 秒内，下一次成功交给编辑器的新截图可触发一次空白图预热。普通启动、未确认的截图、取消截图和选区调整不会触发这条路径。串行队列按请求入队时间和执行时间共同判断，跳过等候旧识别期间提交的截图。截图自身不延长复用期。
-- 低占用的小图请求可复用进程，空闲约 3 秒后关闭。每次准备或复用都会更新定时器编号，过期回调不会关闭另一个请求。预热超时且没有随后的正式请求时会终止预热进程。启动或通信失败会退回进程内识别。文字定位、扫码和敏感信息检测仍在界面进程。
+- 低占用的小图请求可复用进程，空闲约 3 秒后关闭。每次准备或复用都会更新定时器编号，过期回调不会关闭另一个请求。预热超时且没有随后的正式请求时会终止预热进程。启动或通信失败会退回进程内识别。文字定位和扫码仍在界面进程。
 
 ## 回调、导出与历史
 
@@ -154,6 +166,7 @@ macOS 真实截图优先使用 [IOSurface](../src/platform/macos/surface.rs)，�
 | 要改的地方 | 先读 | 如何验证 |
 |---|---|---|
 | 框选、标注、撤销、PNG 读写与历史 | [核心库](../crates/snaprust-core/src/lib.rs) | `cargo test --locked -p snaprust-core` |
+| 长图拼接与控制 | [像素用例](../crates/snaprust-core/src/scroll/tests.rs)、[控制条测试](../tests/scroll_capture.m) | `cargo test --locked -p snaprust-core scroll::`，macOS 另运行 `./tests/scroll_capture.sh`，两端按授权范围实测滚动 |
 | 编辑器与平台能力 | [editor.rs](../src/ui/editor.rs)、[platform.rs](../src/platform.rs) | `cargo test --locked -p snaprust`，再验证对应平台的窗口与按键 |
 | macOS 浮动条、标注、识别和回调 | [launcher.rs](../src/ui/home/launcher.rs)、[Vision.m](../native/macos/Vision.m) | [check.sh](../scripts/check.sh) 的 `--visual` 模式 |
 | macOS 贴图与快捷键 | [PinController.m](../native/macos/desktop/PinController.m) | `./tests/pin_escape.sh`、`./tests/shortcuts.sh`，再手动检查跨应用焦点 |

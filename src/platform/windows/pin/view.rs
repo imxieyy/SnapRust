@@ -36,6 +36,20 @@ fn scaled(image: &RgbaImage, scale: f64) -> [i32; 2] {
     [image.width(), image.height()].map(|v| (f64::from(v) * scale).round().max(1.) as i32)
 }
 
+fn zoomed(image: &RgbaImage, m: Monitor, [_, _, w, h]: Bounds, factor: f64) -> [i32; 2] {
+    // Measure the longer side to minimize rounding errors on narrow pins.
+    let current = if image.width() >= image.height() {
+        f64::from(w) / f64::from(image.width())
+    } else {
+        f64::from(h) / f64::from(image.height())
+    };
+    let limit = fit(image, m);
+    // A long capture can already be smaller than 5% at its initial fit.
+    // Leave room to shrink it and never enlarge it on zoom-out after a move.
+    let minimum = 0.05_f64.min(limit * 0.5).min(current);
+    scaled(image, (current * factor).clamp(minimum, limit.min(8.)))
+}
+
 pub(super) fn center(image: &RgbaImage, m: Monitor) -> Bounds {
     let [w, h] = scaled(image, (fit(image, m) * 0.8).min(1.));
     let [x, y] = m.origin;
@@ -119,13 +133,8 @@ impl Pin {
         let (Some(m), Some(old)) = (nearest(self.hwnd), self.bounds()) else {
             return;
         };
-        let current = if self.image.width() >= self.image.height() {
-            f64::from(old[2]) / f64::from(self.image.width())
-        } else {
-            f64::from(old[3]) / f64::from(self.image.height())
-        };
-        let scale = (current * factor).clamp(0.05, 8.).min(fit(&self.image, m));
-        self.position(anchored(m, old, scaled(&self.image, scale), anchor));
+        let size = zoomed(&self.image, m, old, factor);
+        self.position(anchored(m, old, size, anchor));
     }
 
     pub(super) fn alpha(&self, delta: i32) {
@@ -243,6 +252,35 @@ mod tests {
         };
         // COLORREF packs R in the least significant byte.
         assert_eq!(colors, Some([0x000000ff, 0x00ff0000]));
+    }
+
+    #[test]
+    fn zoom_out_shrinks_a_long_pin_that_already_fits_below_five_percent() {
+        let screen = Monitor {
+            id: 1,
+            origin: [-1366, 0],
+            size: [1366, 768],
+            dpi: 120,
+        };
+        let image = RgbaImage::new(64, 16_000);
+        let initial = center(&image, screen);
+        assert_eq!(initial[3], 614);
+        let smaller = zoomed(&image, screen, initial, 1. / 1.2);
+        assert_eq!(smaller, [2, 512]);
+        assert_eq!(zoomed(&image, screen, initial, 0.01), [2, 384]);
+        assert_eq!(zoomed(&image, screen, initial, 2.), [3, 768]);
+
+        let moved = Monitor {
+            size: [3840, 2160],
+            ..screen
+        };
+        let bounds = anchored(screen, initial, smaller, None);
+        assert_eq!(zoomed(&image, moved, bounds, 1. / 1.2), smaller);
+        let normal = RgbaImage::new(400, 240);
+        assert_eq!(
+            zoomed(&normal, screen, center(&normal, screen), 0.01),
+            [20, 12]
+        );
     }
 
     #[test]

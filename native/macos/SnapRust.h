@@ -4,6 +4,14 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "ScrollCapture.h"
+
+// One active scroll capture. The caller lends the crop for this call.
+// A frame callback borrows its CGImage only until Rust has copied it.
+void sr_scroll_action(uint64_t token, bool finish);
+void sr_scroll_capture(uint64_t token, uint32_t display, uint32_t width, uint32_t height,
+                       const uint32_t crop[4]);
+void sr_scroll_frame(uint64_t token, const void *image, uint32_t width, uint32_t height);
 
 // SnapRust's internal C interface. Rust declarations live in src/platform/macos/ffi.rs.
 // Calls use the main thread unless the implementation explicitly says otherwise.
@@ -22,7 +30,7 @@ typedef enum : int32_t {
     SRMenuFull = 8,
     SRMenuColor = 9,
     SRMenuQR = 10,
-    SRMenuRedact = 11,
+    SRMenuScroll = 11,
     SRMenuRetry = 12,
     SRMenuOCR = 13,
     SRMenuAnnotate = 14,
@@ -39,7 +47,6 @@ typedef enum : int32_t {
 typedef enum : int32_t {
     SRRecognitionText = 1,
     SRRecognitionQR = 2,
-    SRRecognitionSensitive = 3,
     SRRecognitionLayout = 4,
 } SRRecognitionKind;
 
@@ -94,6 +101,10 @@ void sr_save_editor_preference(const char *identifier, const char *value);
 // Rust owns the returned UTF-8 buffers. Copy each before the next call.
 // NULL from set means success. An empty chord deliberately clears the key.
 int sr_editor_key_count(void);
+// Presentation rows are mapped back to stable command indices before use.
+int sr_editor_key_index(int row);
+const char *sr_editor_key_section(int row);
+const char *sr_shortcut_icon(bool editor, int index);
 const char *sr_editor_key_title(int index);
 const char *sr_editor_key_binding(int index);
 const char *sr_editor_key_default(int index);
@@ -127,7 +138,7 @@ bool sr_copy_text(const char *text);
 // A display ID of zero requests a centered pin. Otherwise position and size
 // are in points relative to the top left of the captured display.
 // Providers are borrowed. The pin or Vision request retains the data it needs.
-bool sr_pin(CGDataProviderRef provider, uint32_t w, uint32_t h, uint32_t display_id,
+bool sr_pin(CGDataProviderRef provider, uint32_t w, uint32_t h, bool bgra, uint32_t display_id,
             double x, double y, double point_width, double point_height, void *sourceView);
 void sr_capture(void);
 // A free selection obtains no pixels until the user confirms the region.
@@ -143,7 +154,6 @@ bool sr_measure_select_ocr(bool full);
 void sr_recognize(CGDataProviderRef provider, uint32_t width, uint32_t height,
                   size_t stride, const uint32_t *crop, int mode, uint64_t token);
 void sr_sample(uint8_t *rgba, uint32_t width, uint32_t height);
-bool sr_symbol(const char *name, uint8_t *buffer, int side);
 // Borrowed on the calling thread. Empty bounds mean no visible ink.
 // On failure, use the whole crop for the annotation preview.
 bool sr_text_bounds(float x, float y, float fontSize, const uint8_t *text, size_t length,

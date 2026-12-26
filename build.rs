@@ -9,6 +9,7 @@ const SOURCES: &[&str] = &[
     "InlineText.m",
     "OCRSelection.m",
     "Sample.m",
+    "ScrollCapture.m",
     "Text.m",
     "Vision.m",
     "VisionWorker.m",
@@ -17,6 +18,7 @@ const SOURCES: &[&str] = &[
     "desktop/PinView.m",
     "desktop/KeyChord.m",
     "desktop/Shortcuts.m",
+    "desktop/ShortcutList.m",
     "desktop/ShortcutSettings.m",
     "desktop/StatusIcon.m",
 ];

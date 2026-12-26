@@ -1,5 +1,5 @@
 //! Store marks in painting order. One user operation can add several
-//! redaction boxes, all of which belong to one undo step.
+//! marks, all of which belong to one undo step.
 use crate::paint::Mark;
 
 #[derive(Default)]
@@ -62,7 +62,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_masks_undo_together_and_keep_paint_order() {
+    fn grouped_marks_undo_together_and_keep_paint_order() {
         let mut annotations = Annotations::default();
         annotations.commit(vec![mark(1.)]);
         annotations.commit(vec![mark(2.), mark(3.)]);

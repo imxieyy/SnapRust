@@ -227,7 +227,7 @@ void sr_surface_release(void *opaque) {
 
 #pragma mark - Single-frame capture
 
-typedef enum { FullDisplay, SelectedRegion, UpdatedRegion, TextRecognition } CaptureKind;
+typedef enum { FullDisplay, SelectedRegion, UpdatedRegion, TextRecognition, ScrollRegion } CaptureKind;
 
 typedef struct {
     CGSize display;
@@ -250,6 +250,9 @@ static void failRequest(CaptureRequest request, NSString *message) {
         case TextRecognition:
             // Rust copies the borrowed UTF-8 string before this call returns.
             sr_recognized(request.token, -SRRecognitionText, message.UTF8String, NULL, 0);
+            break;
+        case ScrollRegion:
+            sr_scroll_frame(request.token, NULL, 0, 0);
             break;
         case UpdatedRegion:
             sr_recapture_failed(request.token);
@@ -295,7 +298,7 @@ static bool configureCapture(SCStreamConfiguration *config, CaptureRequest reque
     CGSize display = CGSizeMake(width, height);
     CGRect crop = (CGRect){CGPointZero, display};
     CGFloat sx = width / points.width, sy = height / points.height;
-    if (request.kind == UpdatedRegion) {
+    if (request.kind == UpdatedRegion || request.kind == ScrollRegion) {
         if (!CGSizeEqualToSize(request.updatedPixels.display, display)) return false;
         crop = request.updatedPixels.crop;
     } else if (request.kind != FullDisplay) {
@@ -318,6 +321,17 @@ static bool configureCapture(SCStreamConfiguration *config, CaptureRequest reque
 
 static void deliverCapture(CGImageRef image, CaptureRequest request, PixelRegion pixels,
                            NSData *windows) {
+    if (request.kind == ScrollRegion) {
+        // Preserve the same sRGB conversion as the editor. Only one capture
+        // can be in flight and Rust takes ownership of its converted bytes.
+        CGImageRetain(image);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            sr_scroll_frame(request.token, image, (uint32_t)CGImageGetWidth(image),
+                            (uint32_t)CGImageGetHeight(image));
+            CGImageRelease(image);
+        });
+        return;
+    }
     if (request.kind == TextRecognition) {
         // Standalone OCR never creates an editor or a second image backing.
         if ([NSProcessInfo.processInfo.arguments containsObject:@"--measure-ocr"]) {
@@ -362,7 +376,8 @@ static void captureDisplay(SCShareableContent *content, CaptureRequest request) 
         failRequest(request, @"无法确定选区或显示器比例，请重新选择。");
         return;
     }
-    NSData *windows = request.kind == TextRecognition ? nil : selectableWindows(request.screen);
+    NSData *windows = (request.kind == TextRecognition || request.kind == ScrollRegion)
+        ? nil : selectableWindows(request.screen);
     [SCScreenshotManager captureImageWithFilter:filter configuration:config
                              completionHandler:^(CGImageRef image, NSError *error) {
         if (!image || error) {
@@ -398,7 +413,18 @@ static void requestImage(CaptureRequest request) {
             reportCaptureError(request, error);
             return;
         }
-        captureDisplay(content, request);
+        if (request.kind == ScrollRegion) {
+            // The user may have cancelled while ScreenCaptureKit enumerated
+            // displays. Recheck the original screen and token on the main queue.
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (SRScrollCanCapture(request.token, request.displayID, request.screen))
+                    captureDisplay(content, request);
+                else
+                    sr_scroll_frame(request.token, NULL, 0, 0);
+            });
+        } else {
+            captureDisplay(content, request);
+        }
     }];
 }
 
@@ -520,3 +546,20 @@ void sr_recapture(uint64_t token, uint32_t display, uint32_t screen_w, uint32_t 
 }
 
 bool sr_measure_select_ocr(bool full) { return SRConfirmMeasuredRegion(full); }
+
+// Long capture only re-reads the confirmed rectangle. Never expand a bad crop
+// to a full display or initiate a new permission prompt while scrolling.
+void sr_scroll_capture(uint64_t token, uint32_t display, uint32_t width, uint32_t height,
+                       const uint32_t crop[4]) {
+    if (!display || !token || !width || !height || !crop ||
+        !SRScrollCanCapture(token, display, CGDisplayBounds(display))) {
+        sr_scroll_frame(token, NULL, 0, 0);
+        return;
+    }
+    CaptureRequest request = {
+        .kind = ScrollRegion, .token = token, .displayID = display,
+        .screen = CGDisplayBounds(display),
+        .updatedPixels = {CGSizeMake(width, height), CGRectMake(crop[0], crop[1], crop[2], crop[3])}
+    };
+    if (canCapture(request, PreflightOnly)) requestImage(request);
+}

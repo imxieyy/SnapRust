@@ -2,7 +2,7 @@
 //! The export path composites annotations separately, without editor controls.
 
 mod magnifier;
-mod toolbar;
+pub(super) mod toolbar;
 
 use super::{Action, Editor, EditorState, StartMode};
 use crate::{
@@ -11,8 +11,8 @@ use crate::{
     ui::{ACCENT, WHITE},
 };
 use gpui::{
-    Bounds, Context, CursorStyle, Div, FontWeight, MouseButton, ObjectFit, Point, Size, Window,
-    div, img, point, prelude::*, px, rgb, rgba, size,
+    Bounds, Context, CursorStyle, Div, FontWeight, MouseButton, ObjectFit, Point, ScrollEvent,
+    Size, Window, div, img, point, prelude::*, px, rgb, rgba, size,
 };
 
 const EDGE: u32 = 0x60CCFF;
@@ -21,12 +21,21 @@ const DARK: u32 = 0x28292CF9;
 const HANDLE_SIDE: f32 = 8.;
 const SCREEN_MARGIN: f32 = 6.;
 
+/// A capture initially fits the full page. Detail mode keeps the same
+/// document position while the user marks, reads or exports the image.
+#[derive(Clone, Copy)]
+pub(super) enum Review {
+    Overview,
+    Detail(f32),
+}
+
 /// Viewport dimensions are logical points. Input rectangles and pointer
 /// locations stay in screenshot pixels until they reach this boundary.
 pub(super) struct Viewport {
     size: Size<f32>,
     pub(super) scale: [f32; 2],
     pub(super) origin: Point<f32>,
+    scroll_range: f32,
 }
 
 impl Viewport {
@@ -40,6 +49,7 @@ impl Viewport {
                 size,
                 scale: [sx, sy],
                 origin: point(0., 0.),
+                scroll_range: 0.,
             };
         }
         let ratio = sx.max(sy);
@@ -51,7 +61,31 @@ impl Viewport {
             size,
             scale: [ratio; 2],
             origin,
+            scroll_range: 0.,
         }
+    }
+
+    fn long_image(size: Size<f32>, pixels: Pos, review: Review, dpi: f32) -> Self {
+        // Leave room for the toolbar below the fitted image. Both axes
+        // share the same scale so the pointer maps to original pixels.
+        let margin = 64_f32.min(size.height * 0.2);
+        let mut view = Self::new(
+            gpui::size(size.width, size.height - 2. * margin),
+            pixels,
+            true,
+        );
+        view.size = size;
+        view.origin.y += margin;
+        if let Review::Detail(offset) = review {
+            let scale = (pixels[0] as f32 / (size.width - 24.).max(1.)).max(dpi);
+            if scale < view.scale[0] {
+                view.scale = [scale; 2];
+                view.origin.x = (size.width - pixels[0] as f32 / scale) * 0.5;
+                view.scroll_range = (pixels[1] as f32 / scale - size.height + 2. * margin).max(0.);
+                view.origin.y = margin - offset.clamp(0., view.scroll_range);
+            }
+        }
+        view
     }
 
     pub(super) fn image_point(&self, at: Point<f32>) -> Point<f32> {
@@ -61,11 +95,11 @@ impl Viewport {
         )
     }
 
-    pub(super) fn inside_canvas(&self, at: Point<f32>, margin: f32) -> bool {
+    pub(super) fn inside_canvas(&self, at: Point<f32>, margin: f32, [w, h]: Pos) -> bool {
         at.x >= self.origin.x - margin
-            && at.x <= self.size.width - self.origin.x + margin
+            && at.x <= self.origin.x + w as f32 / self.scale[0] + margin
             && at.y >= self.origin.y - margin
-            && at.y <= self.size.height - self.origin.y + margin
+            && at.y <= self.origin.y + h as f32 / self.scale[1] + margin
     }
 
     fn position(&self, [x, y]: Pos) -> Point<f32> {
@@ -167,11 +201,48 @@ fn dimensions(crop: Rect, bounds: Bounds<f32>, viewport: &Viewport) -> Div {
 
 impl Editor {
     pub(super) fn viewport(&self, window: &Window) -> Viewport {
-        Viewport::new(
-            window.viewport_size().map(|length| length.as_f32()),
-            self.size(),
-            self.capture.is_file(),
-        )
+        let size = window.viewport_size().map(|length| length.as_f32());
+        if let Some(review) = self.review {
+            return Viewport::long_image(size, self.size(), review, window.scale_factor());
+        }
+        Viewport::new(size, self.size(), self.capture.is_file())
+    }
+
+    pub(super) fn toggle_review(&mut self, window: &Window) {
+        self.review = self.review.map(|mode| match mode {
+            Review::Overview => Review::Detail(0.),
+            Review::Detail(_) => Review::Overview,
+        });
+        self.pointer = self.position(window.mouse_position(), window);
+        self.needs_preview = true;
+    }
+
+    fn scroll_review(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_edit() || self.reader.as_ref().is_some_and(|r| r.dragging) {
+            return;
+        }
+        let delta = event.delta.pixel_delta(px(36.)).y.as_f32();
+        if delta == 0. {
+            return;
+        }
+        let old = match self.review {
+            Some(Review::Overview) => {
+                self.needs_preview = true;
+                0.
+            }
+            Some(Review::Detail(offset)) => offset,
+            None => return,
+        };
+        let size = window.viewport_size().map(|length| length.as_f32());
+        let range =
+            Viewport::long_image(size, self.size(), Review::Detail(0.), window.scale_factor())
+                .scroll_range;
+        self.review = Some(Review::Detail((old - delta).clamp(0., range)));
+        // OCR may still need the end of a completed drag when layout arrives.
+        if self.reader.is_none() {
+            self.pointer = self.position(event.position, window);
+        }
+        cx.notify();
     }
 
     pub(super) fn cursor(&self, window: &Window) -> CursorStyle {
@@ -206,6 +277,11 @@ impl Editor {
             .size_full()
             .relative()
             .overflow_hidden()
+            .when(self.review.is_some(), |layer| {
+                layer
+                    .bg(rgb(0x1b1c20))
+                    .on_scroll(cx.listener(Self::scroll_review))
+            })
             .track_focus(&self.focus)
             .cursor(self.cursor(window))
             .on_key_down(cx.listener(Self::key_down))
@@ -335,8 +411,28 @@ mod tests {
                 screen.image_point(point(300., 200.)).map(f32::round),
                 point(center[0] as f32, center[1] as f32)
             );
-            assert!(!screen.inside_canvas(point(4., 4.), 6.));
+            assert!(!screen.inside_canvas(point(4., 4.), 6., pixels));
             assert_eq!(screen.scale[0], screen.scale[1]);
+        }
+    }
+
+    #[test]
+    fn long_image_review_maps_the_last_row_and_clamps_overscroll() {
+        let screen = size(1120., 700.);
+        for pixels in [[64, 16000], [1764, 9468], [3000, 4900]] {
+            let overview = Viewport::long_image(screen, pixels, Review::Overview, 2.);
+            let end = Viewport::long_image(screen, pixels, Review::Detail(f32::MAX), 2.);
+            assert!(end.scale[0] < overview.scale[0] && end.scroll_range > 0.);
+            assert_eq!(end.scale[0], end.scale[1]);
+            let last = [pixels[0] - 1, pixels[1] - 1];
+            let p = end.position(last);
+            assert!(p.y < 637. && p.y > 635.);
+            assert!(end.inside_canvas(p, 0., pixels));
+            assert!(!end.inside_canvas(point(p.x, 643.), 6., pixels));
+            assert_eq!(
+                end.image_point(p).map(|n| n.round() as u32),
+                point(last[0], last[1])
+            );
         }
     }
 

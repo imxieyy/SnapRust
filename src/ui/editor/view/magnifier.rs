@@ -49,7 +49,7 @@ impl Hint {
             StartMode::Ocr => Self::new(Icon::Ocr, "↵", "识别文字"),
             StartMode::AnnotateText => Self::new(Icon::AnnotateText, "↵", "文字标注"),
             StartMode::Qr => Self::new(Icon::Qr, "↵", "识别二维码"),
-            StartMode::Redact => Self::new(Icon::Redact, "↵", "遮盖敏感信息，请手动复核"),
+            StartMode::Scroll => Self::new(Icon::Scroll, "↵", "长截图"),
             StartMode::Pin => Self::new(Icon::Pin, "↵", "贴到桌面"),
             StartMode::Save => Self::new(Icon::Save, "↵", "保存 PNG"),
             StartMode::Copy => Self::new(Icon::Copy, "↵", "复制图片"),
@@ -181,7 +181,7 @@ mod tests {
             .find(|&i| bindings::default_binding(i) == "p")
             .unwrap();
         let pick = (0..bindings::COUNT)
-            .find(|&i| bindings::default_binding(i) == "c")
+            .find(|&i| bindings::default_binding(i) == "i")
             .unwrap();
         bindings::set(pin, "alt-f12").unwrap();
         bindings::set(pick, "").unwrap();

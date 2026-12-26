@@ -14,3 +14,59 @@ void sr_type_sample(void *view) {
         [field insertText:@"SnapRust 截图\n第二行" replacementRange:NSMakeRange(NSNotFound, 0)];
     });
 }
+
+// Exercise the real AppKit settings, Rust groups and SVG bridge without
+// reading user preferences, registering hotkeys or ordering a window.
+#import "../native/macos/desktop/ShortcutSettings.h"
+#import "../native/macos/desktop/Shortcuts.h"
+
+@interface SRShortcutSettings (Preview)
+- (void)buildWindow;
+- (void)switchGroup:(id)sender;
+@end
+
+@interface SRPreviewKeys : SRShortcuts
+@end
+@implementation SRPreviewKeys
+- (NSString *)activeBindingAtIndex:(NSUInteger)index { return [self bindingAtIndex:index]; }
+- (SRShortcutStatus)statusAtIndex:(int)index {
+    return [self bindingAtIndex:index].length ? SRShortcutPreferred : SRShortcutUnavailable;
+}
+@end
+
+void sr_render_shortcuts(const char *directory);
+
+void sr_render_shortcuts(const char *directory) {
+    @autoreleasepool {
+        SRShortcuts *keys = [[SRPreviewKeys alloc] initWithDefaults:nil];
+        SRShortcutSettings *panel = [[SRShortcutSettings alloc] initWithShortcuts:keys];
+        [panel buildWindow];
+        NSWindow *window = [panel valueForKey:@"window"];
+        NSSegmentedControl *tabs = [panel valueForKey:@"groups"];
+        NSView *root = window.contentView;
+        if (!root || window.visible || tabs.segmentCount != 3) abort();
+        NSArray<NSString *> *names = @[@"shortcuts", @"editor-keys", @"key-reference"];
+        NSString *folder = [NSString stringWithUTF8String:directory];
+        for (NSString *appearance in @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]) {
+            window.appearance = [NSAppearance appearanceNamed:appearance];
+            for (NSUInteger i = 0; i < names.count; ++i) {
+                tabs.selectedSegment = i;
+                [panel switchGroup:nil];
+                [root layoutSubtreeIfNeeded];
+                NSScrollView *scroll = [panel valueForKey:@"scroll"];
+                NSUInteger icons = 0;
+                for (NSView *view in scroll.documentView.subviews) {
+                    if ([view isKindOfClass:NSImageView.class]) ++icons;
+                }
+                if (icons != (i == 0 ? 13 : i == 1 ? 17 : 0) || window.visible) abort();
+                NSBitmapImageRep *bitmap = [root bitmapImageRepForCachingDisplayInRect:root.bounds];
+                [root cacheDisplayInRect:root.bounds toBitmapImageRep:bitmap];
+                NSData *png = [bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+                NSString *filename = [names[i] stringByAppendingString:
+                    [appearance isEqualToString:NSAppearanceNameAqua] ? @".png" : @"-dark.png"];
+                if (![png writeToFile:[folder stringByAppendingPathComponent:filename] atomically:YES]) abort();
+            }
+        }
+        [window close];
+    }
+}

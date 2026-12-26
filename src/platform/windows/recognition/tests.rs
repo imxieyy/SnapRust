@@ -129,16 +129,4 @@ fn synthetic_ocr() {
             .iter()
             .all(|[x, y, w, h]| x + w <= image.width() && y + h <= image.height())
     );
-    let private = sample(&["13800000000", "test@example.com"]);
-    let Recognition::Sensitive(matches) =
-        recognize_image(&private, RecognitionKind::Sensitive).unwrap()
-    else {
-        panic!("expected local candidate boxes");
-    };
-    println!("sensitive candidate boxes: {}", matches.len());
-    assert!(!matches.is_empty());
-    assert!(matches.iter().all(|[x, y, w, h]| *w > 0
-        && *h > 0
-        && x + w <= private.width()
-        && y + h <= private.height()));
 }

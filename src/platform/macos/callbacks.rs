@@ -147,9 +147,6 @@ extern "C" fn sr_recognized(
             Some(RecognitionKind::Text) => Ok(Recognition::Text(utf8(text).unwrap_or_default())),
             Some(RecognitionKind::Qr) => Ok(Recognition::Qr(utf8(text).unwrap_or_default())),
             Some(RecognitionKind::Layout) => Ok(Recognition::Layout(rects(boxes, count, [1., 1.]))),
-            Some(RecognitionKind::Sensitive) => {
-                Ok(Recognition::Sensitive(rects(boxes, count, [1., 1.])))
-            }
             None => Err(utf8(text).unwrap_or_else(|| "本地识别失败，请重试。".into())),
         }
     };

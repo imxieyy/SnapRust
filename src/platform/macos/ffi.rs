@@ -42,6 +42,21 @@ unsafe extern "C" {
     pub(super) fn sr_uninstall();
     pub(super) fn sr_capture();
     pub(super) fn sr_select_capture();
+    pub(super) fn sr_scroll_begin(
+        view: *mut c_void,
+        token: u64,
+        display: u32,
+        placement: *const f64,
+    ) -> bool;
+    pub(super) fn sr_scroll_update(token: u64, height: u32, status: i32);
+    pub(super) fn sr_scroll_end(token: u64);
+    pub(super) fn sr_scroll_capture(
+        token: u64,
+        display: u32,
+        width: u32,
+        height: u32,
+        crop: *const u32,
+    );
     pub(super) fn sr_recapture(
         token: u64,
         display: u32,
@@ -88,6 +103,7 @@ unsafe extern "C" {
         provider: *mut c_void,
         w: u32,
         h: u32,
+        bgra: bool,
         display: u32,
         x: f64,
         y: f64,
@@ -98,7 +114,6 @@ unsafe extern "C" {
     pub(super) fn sr_copy_text(s: *const c_char) -> bool;
     pub(super) fn sr_clipboard_version() -> i64;
     pub(super) fn sr_copy_png(bytes: *const u8, n: usize, version: i64) -> bool;
-    pub(super) fn sr_symbol(name: *const c_char, out: *mut u8, side: i32) -> bool;
     pub(super) fn sr_message(s: *const c_char);
     pub(super) fn sr_dialog(view: *mut c_void, token: u64, kind: i32, text: *const c_char);
     pub(super) fn sr_prepare_inline_text(view: *mut c_void);
@@ -115,6 +130,8 @@ unsafe extern "C" {
     pub(super) fn sr_commit_inline_text(view: *mut c_void, token: u64);
     #[cfg(feature = "visual-test")]
     pub(super) fn sr_type_sample(view: *mut c_void);
+    #[cfg(feature = "visual-test")]
+    pub(super) fn sr_render_shortcuts(directory: *const c_char);
     pub(super) fn sr_text_bounds(
         x: f32,
         y: f32,

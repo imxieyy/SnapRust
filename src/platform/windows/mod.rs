@@ -1,13 +1,13 @@
 //! Native Windows services. Only the interactive tray host installs a hotkey.
 mod clipboard;
 mod dialogs;
-mod icons;
 mod overlay;
 mod picker;
 pub(crate) mod pin;
 mod pixels;
 mod recognition;
 mod screen;
+pub(crate) mod scroll;
 pub(crate) mod session;
 mod settings;
 pub(crate) use settings::reload;
@@ -21,7 +21,6 @@ pub(crate) use clipboard::{
 #[cfg(test)]
 pub(crate) use dialogs::show_live_result;
 pub(crate) use dialogs::{show_result, show_settings};
-pub(crate) use icons::icon;
 pub(crate) use overlay::{focus_editor, hide_editor, show_editor};
 pub(crate) use picker::cancel as cancel_picker;
 #[cfg(test)]

@@ -1,6 +1,7 @@
 //! Desktop services selected at compile time. Backends use owned events
 //! for asynchronous completion and never expose native pointers to views.
 pub(crate) mod keys;
+pub(crate) mod scroll;
 
 // CGDirectDisplayID is 32-bit. GPUI represents a Windows monitor with
 // the full pointer-sized identifier, which must not be narrowed to u32.
@@ -31,7 +32,7 @@ use snaprust_core::{
     paint::Tool,
 };
 
-pub(crate) use backend::{SERVICES, clipboard_version, copy_text, dialog, icon, message, run};
+pub(crate) use backend::{SERVICES, clipboard_version, copy_text, dialog, message, run};
 
 #[cfg(windows)]
 pub(crate) use windows::copy_text_at;
@@ -54,16 +55,16 @@ pub(crate) fn finish_export(result: crate::output::Export, _: &Window) -> bool {
 }
 
 // The menu-bar shell and its diagnostics currently ship on macOS only.
-#[cfg(all(target_os = "macos", feature = "visual-test"))]
-pub(crate) use macos::type_sample;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{
     Surface, active_shortcut, capture_shortcut, choose_ocr_region, close_measurement_pin,
     draw_sample, launcher_tips, measure_cancel_sheet, measure_close_result, measure_pin_visible,
     measure_result_visible, measure_select_ocr, measure_start, measure_visible, more_tools,
-    overlay, pin_clipboard, report_memory, retry_capture, session, show_launcher, show_ocr,
-    show_settings, toggle_pins, uninstall,
+    overlay, overlay_visible, pin_clipboard, pin_long_image, report_memory, retry_capture, session,
+    show_launcher, show_ocr, show_settings, toggle_pins, uninstall,
 };
+#[cfg(all(target_os = "macos", feature = "visual-test"))]
+pub(crate) use macos::{render_shortcuts, type_sample};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DialogKind {

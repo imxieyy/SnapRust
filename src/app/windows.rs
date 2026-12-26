@@ -102,6 +102,9 @@ pub(crate) fn run(cx: &mut App) {
             match event {
                 Event::SessionBindings(keys) => {
                     windows::reload(&keys);
+                    if let Some(editor) = current(cx) {
+                        let _ = editor.update(cx, |_, _, cx| cx.notify());
+                    }
                     Signal::Ack.notify();
                 }
                 Event::Session(_, signal) => {

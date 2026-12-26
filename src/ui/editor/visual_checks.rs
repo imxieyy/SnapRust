@@ -41,7 +41,7 @@ impl Editor {
                 width: 6.,
                 text: String::new(),
             }]);
-            self.cover_boxes(vec![[430, 589, 285, 72]]);
+            self.sample_cover([430, 589, 285, 72]);
             let after = self.flattened(crop);
             self.annotations.undo();
             assert_ne!(*self.flattened(crop), *after);
@@ -56,13 +56,52 @@ impl Editor {
         assert!(self.state == EditorState::Ready);
         assert!(self.notice.is_empty());
         assert!(self.drag.is_none() && self.annotations.marks().is_empty());
-        if mode == StartMode::Full {
+        if matches!(mode, StartMode::Full | StartMode::Scroll) {
             assert_eq!(self.crop, Some(self.full()));
             assert_eq!(self.mode, StartMode::Select);
         } else {
             assert_eq!(self.crop, None);
             assert_eq!(self.mode, mode);
         }
+    }
+
+    pub fn check_scroll_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A sample never starts native capture. A marked live crop also
+        // stays intact until the user explicitly undoes the annotation.
+        self.action(Action::Scroll, window, cx);
+        assert!(self.can_edit() && !self.notice.is_empty());
+        self.capture.practice = false;
+        self.capture.display = 1;
+        self.sample_cover([30, 40, 10, 20]);
+        assert!(self.scroll_unavailable().is_some());
+        self.action(Action::Undo, window, cx);
+        assert!(self.scroll_unavailable().is_none());
+
+        let page = image::RgbaImage::from_fn(720, 3600, |x, y| {
+            image::Rgba([x as u8, (y / 64) as u8, y as u8, 255])
+        });
+        self.install_long_image(page.clone().into(), window);
+        assert!(!self.annotations.can_redo());
+        assert!(self.can_share_long_pin(self.full()));
+        self.sample_cover([20, 70, 80, 50]);
+        assert!(!self.can_share_long_pin(self.full()));
+        assert_eq!(self.flattened(self.full())[(25, 84)].0, [20, 25, 38, 255]);
+        self.action(Action::Undo, window, cx);
+        let overview = self.scale(window);
+        self.action(Action::Scroll, window, cx);
+        assert!(self.scale(window)[1] < overview[1]);
+        self.crop = Some([680, 3570, 40, 30]);
+        self.finish_crop_change();
+        assert!(!self.can_share_long_pin(self.crop.unwrap()));
+        assert!(self.scroll_unavailable().is_none());
+        self.action(Action::Scroll, window, cx);
+        assert_eq!(self.scale(window), overview);
+        assert_eq!(
+            *self.flattened(self.crop.unwrap()),
+            image::imageops::crop_imm(&page, 680, 3570, 40, 30).to_image()
+        );
+        self.action(Action::All, window, cx);
+        assert_eq!(*self.flattened(self.crop.unwrap()), page);
     }
 
     pub fn check_annotation_tool(&self) {
@@ -147,7 +186,7 @@ impl Editor {
 
     pub fn check_cache_cleared(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let crop = self.crop.unwrap();
-        self.cover_boxes(vec![[5, 10, 45, 20]]);
+        self.sample_cover([5, 10, 45, 20]);
         assert!(self.ocr.get(crop).is_none());
         self.action(Action::Undo, window, cx);
         assert!(self.ocr.get(crop).is_none());

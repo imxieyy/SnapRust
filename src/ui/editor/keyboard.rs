@@ -12,17 +12,30 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         // The native text field owns typing, IME composition and editing shortcuts.
-        if self.pending_text.is_some() {
+        if self.pending_text.is_some() || self.scrolling() {
             return;
         }
         let stroke = &event.keystroke;
         let modifiers = stroke.modifiers;
+        if self.review.is_some()
+            && stroke.key == "space"
+            && !modifiers.modified()
+            && self.reader.is_none()
+            && self.can_edit()
+        {
+            cx.stop_propagation();
+            if !event.is_held {
+                self.toggle_review(window);
+                cx.notify();
+            }
+            return;
+        }
         if self.reader.is_some() {
             cx.stop_propagation();
             if event.is_held {
                 return;
             }
-            match shortcut(event, StartMode::Select, true) {
+            match reader_shortcut(event) {
                 Some(Action::Close) if stroke.key == "w" => window.remove_window(),
                 Some(Action::Close) => self.action(Action::Close, window, cx),
                 Some(Action::All) => self.select_all_text(window, cx),
@@ -51,6 +64,16 @@ impl Editor {
             self.action(action, window, cx);
         }
     }
+}
+
+// Text selection keeps the platform's standard Copy chord even if the
+// image-copy binding has been reassigned or cleared.
+fn reader_shortcut(event: &KeyDownEvent) -> Option<Action> {
+    let stroke = &event.keystroke;
+    if stroke.key == "c" && keys::primary_only(stroke.modifiers) {
+        return Some(Action::Copy);
+    }
+    shortcut(event, StartMode::Select, true)
 }
 
 fn arrow_delta(key: &str, shift: bool) -> Option<(i64, i64)> {
@@ -93,6 +116,9 @@ fn shortcut(event: &KeyDownEvent, mode: StartMode, selected: bool) -> Option<Act
         return Some(Action::Redo);
     }
     let action = bindings::lookup(stroke)?;
+    if action == Action::Scroll && (event.is_held || !selected) {
+        return None;
+    }
     if !selected && matches!(action, Action::Tool(_)) {
         return None;
     }
@@ -192,12 +218,24 @@ mod tests {
     }
 
     #[test]
+    fn long_capture_requires_a_selection_and_only_fires_once_per_press() {
+        let mut event = key("l");
+        assert_eq!(shortcut(&event, StartMode::Select, false), None);
+        assert_eq!(
+            shortcut(&event, StartMode::Select, true),
+            Some(Action::Scroll)
+        );
+        event.is_held = true;
+        assert_eq!(shortcut(&event, StartMode::Select, true), None);
+    }
+
+    #[test]
     fn remapped_color_picker_is_scoped_to_the_active_mode() {
         let index = (0..bindings::COUNT)
-            .find(|&i| bindings::default_binding(i) == "c")
+            .find(|&i| bindings::default_binding(i) == "i")
             .unwrap();
         bindings::set(index, "alt-f12").unwrap();
-        assert_eq!(shortcut(&key("c"), StartMode::Color, false), None);
+        assert_eq!(shortcut(&key("i"), StartMode::Color, false), None);
         assert_eq!(
             shortcut(&key("alt-f12"), StartMode::Color, false),
             Some(Action::Pick)
@@ -218,6 +256,10 @@ mod tests {
         bindings::set(index, "").unwrap();
         let action = |binding| shortcut(&key(binding), StartMode::Select, true);
         assert_eq!(action(keys::COPY), None);
+        assert_eq!(reader_shortcut(&key(keys::COPY)), Some(Action::Copy));
+        bindings::set(index, "f7").unwrap();
+        assert_eq!(reader_shortcut(&key("f7")), Some(Action::Copy));
+        assert_eq!(reader_shortcut(&key(keys::COPY)), Some(Action::Copy));
         assert_eq!(action("enter"), Some(Action::Copy));
         assert_eq!(action(keys::REDO_ALIAS), Some(Action::Redo));
         assert_eq!(action(keys::SELECT_ALL), Some(Action::All));

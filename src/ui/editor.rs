@@ -10,6 +10,7 @@ pub(crate) mod measure;
 mod pointer;
 mod preview;
 mod reader;
+mod scroll;
 mod text;
 mod view;
 #[cfg(all(feature = "visual-test", target_os = "macos"))]
@@ -32,6 +33,7 @@ use std::sync::Arc;
 enum EditorState {
     Ready,
     Recapturing,
+    Scrolling,
     Dialog,
     Recognizing,
     Export,
@@ -41,6 +43,8 @@ pub struct Editor {
     session: SessionId,
     mode: StartMode,
     capture: Capture,
+    scroll_task: Option<gpui::Task<()>>,
+    review: Option<view::Review>,
 
     // The crop and all marks remain in source pixels. Preview images are disposable.
     preview: Option<preview::Preview>,
@@ -99,6 +103,8 @@ impl Editor {
             session,
             mode: StartMode::Select,
             capture,
+            scroll_task: None,
+            review: None,
 
             preview: None,
             needs_preview: false,
@@ -144,7 +150,10 @@ impl Editor {
     }
 
     pub(crate) fn can_close_window(&self) -> bool {
-        !matches!(self.state, EditorState::Dialog | EditorState::Export)
+        !matches!(
+            self.state,
+            EditorState::Dialog | EditorState::Export | EditorState::Scrolling
+        )
     }
 
     #[cfg(all(test, windows))]
@@ -176,6 +185,10 @@ impl Editor {
 
     fn scale(&self, window: &Window) -> [f32; 2] {
         self.viewport(window).scale
+    }
+
+    fn fitted_image(&self) -> bool {
+        self.review.is_some() || self.capture.is_file()
     }
 
     fn full(&self) -> Rect {
@@ -250,7 +263,7 @@ impl Editor {
                 crop,
                 self.annotations.marks(),
                 self.draft.as_ref(),
-                self.scale(window) == [window.scale_factor(); 2],
+                self.review.is_some() || self.scale(window) == [window.scale_factor(); 2],
             );
         }
     }
@@ -269,6 +282,24 @@ impl Editor {
             && self.drag.is_none()
             && self.draft.is_none()
             && self.pending_text.is_none()
+    }
+}
+
+#[cfg(any(all(windows, test), all(target_os = "macos", feature = "visual-test")))]
+impl Editor {
+    // Apply the same opaque cover as a manual gesture to a test fixture.
+    fn sample_cover(&mut self, [u, v, w, h]: Rect) {
+        let [x, y, ..] = self.crop.unwrap();
+        let a = (x + u) as f32;
+        let b = (y + v) as f32;
+        self.annotations.commit(vec![Mark {
+            tool: Tool::Cover,
+            points: vec![[a, b], [a + w as f32, b + h as f32]],
+            color: [20, 25, 38],
+            width: 1.,
+            text: String::new(),
+        }]);
+        self.invalidate_selection();
     }
 }
 

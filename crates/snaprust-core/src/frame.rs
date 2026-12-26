@@ -3,6 +3,7 @@
 use crate::{paint::Rect, selection};
 use image::{Rgba, RgbaImage};
 
+#[derive(Clone)]
 pub struct BgraFrame<S> {
     storage: S,
     origin: [u32; 2],
