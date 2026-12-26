@@ -1,5 +1,7 @@
 # SnapRust
 
+[![GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
+
 SnapRust 是本地截图与 Pin 贴图工具。按 **Control + 1** 框选，按 **T** 添加文字，按 **P** 贴到桌面。macOS 和 Windows 共享截图编辑器，支持手动滚动长截图、图形标注、文字识别和二维码读取。Windows 开发版还可单独编辑本地 PNG。
 
 [Windows 开发预览](docs/windows.md) · [源码导读](docs/architecture.md) · [参与开发](CONTRIBUTING.md) · [需求与验收](docs/requirements.md)
@@ -146,3 +148,11 @@ cargo test --locked -p snaprust-core
 macOS 界面检查使用内置车票和隐藏窗口，覆盖十四个浮动工具栏入口、十种启动模式、编辑器操作、贴图焦点与本地识别。不会读取真实桌面或剪贴板。真实授权、多屏和跨应用操作还需要在设备上验证。
 
 详细说明见 [参与开发](CONTRIBUTING.md)。当前不提供录屏。
+
+## 开源许可
+
+Copyright © 2026 imxieyy
+
+SnapRust 和 `snaprust-core` 采用 [GNU 通用公共许可证第 3 版](LICENSE)（仅限第 3 版，`GPL-3.0-only`）。你可以按该许可证使用、修改和再分发本软件。本软件不提供任何担保，详情见许可全文。
+
+第三方组件保留各自的许可与版权声明，详见 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)。查找安装包对应的源码时，请在 [发布页](https://github.com/imxieyy/SnapRust/releases) 中选择对应平台的源码链接。同一版本号下的不同构建可能来自不同提交。

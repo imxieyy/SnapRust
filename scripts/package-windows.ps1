@@ -47,6 +47,8 @@ try {
         $files = [ordered]@{
             'snaprust.exe' = $exe
             '使用说明.txt' = Join-Path $PSScriptRoot 'windows\使用说明.txt'
+            'LICENSE' = Join-Path $root 'LICENSE'
+            'THIRD_PARTY_NOTICES.txt' = Join-Path $root 'THIRD_PARTY_NOTICES.txt'
         }
         if (!$Portable) {
             foreach ($name in '安装.cmd', '卸载.cmd', 'setup.ps1') {

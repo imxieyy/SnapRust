@@ -11,6 +11,7 @@ target_dir="${CARGO_TARGET_DIR:-target}"
 destination="${1:-dist}"
 output="$destination/SnapRust.app"
 identity="${SNAPRUST_SIGN_IDENTITY:--}"
+notices=(LICENSE THIRD_PARTY_NOTICES.txt)
 
 check_destination() {
     if [[ -L "$output" ]]; then
@@ -34,6 +35,7 @@ build_bundle() {
     iconutil -c icns "$stage/SnapRust.iconset" -o "$contents/Resources/SnapRust.icns"
     install -m 755 "$target_dir/release/snaprust" "$contents/MacOS/SnapRust"
     install -m 644 scripts/Info.plist "$contents/Info.plist"
+    install -m 644 "${notices[@]}" "$contents/Resources/"
     plutil -lint "$contents/Info.plist"
     codesign --force --sign "$identity" "$stage/SnapRust.app"
     codesign --verify --strict "$stage/SnapRust.app"
@@ -49,6 +51,12 @@ cleanup() {
 }
 
 check_destination
+for notice in "${notices[@]}"; do
+    if [[ ! -f "$notice" || ! -s "$notice" ]]; then
+        echo "许可文件 $notice 缺失或为空，请恢复后重新打包。" >&2
+        exit 1
+    fi
+done
 cargo build -p snaprust --locked --release
 mkdir -p "$destination"
 stage="$(mktemp -d "$destination/.snaprust-build.XXXXXX")"

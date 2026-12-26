@@ -26,10 +26,15 @@ try {
         # Keep these identities stable for all production upgrades.
         $defines += @('-dProductName=SnapRust', '-dMenuDirectory=ProgramMenuFolder',
             '-dUpgradeCode=e0796326-10e0-4d25-b84e-ee301049dd9e',
-            '-dComponentCode=e46ca412-f2f4-49f6-a74d-ca669c4010d7')
+            '-dComponentCode=e46ca412-f2f4-49f6-a74d-ca669c4010d7',
+            '-dLicenseCode=02ca1712-bbf2-4bdd-9308-92e2957c3201')
     } else {
+        # The second component needs a distinct, stable GUID for this test family.
+        $licenseBytes = $TestId.ToByteArray()
+        $licenseBytes[0] = $licenseBytes[0] -bxor 1
         $defines += @("-dTestId=$TestId", "-dProductName=SnapRust-Test-$TestId",
-            "-dUpgradeCode=$TestId", "-dComponentCode=$TestId", '-dMenuDirectory=INSTALLDIR')
+            "-dUpgradeCode=$TestId", "-dComponentCode=$TestId", '-dMenuDirectory=INSTALLDIR',
+            "-dLicenseCode=$([guid]::new($licenseBytes))")
     }
     $obj = Join-Path $dir 'package.wixobj'
     $msi = Join-Path $dir "$stem.msi"

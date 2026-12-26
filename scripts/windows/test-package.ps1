@@ -2,6 +2,7 @@
 # Does not run the application or install anything into the actual profile.
 $ErrorActionPreference = 'Stop'
 $source = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$notices = @('LICENSE', 'THIRD_PARTY_NOTICES.txt')
 $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $name = 'SnapRust 测试 ' + [guid]::NewGuid().ToString('N')
 $sandbox = Join-Path $temp $name
@@ -25,6 +26,8 @@ function Assert-Package([string] $Path, [string[]] $Expected) {
         foreach ($entry in $archive.Entries) {
             $original = if ($entry.FullName -ceq 'snaprust.exe') {
                 "$sandbox\target\release\snaprust.exe"
+            } elseif ($entry.FullName -cin $notices) {
+                Join-Path $source $entry.FullName
             } else {
                 Join-Path "$sandbox\scripts\windows" $entry.FullName
             }
@@ -55,9 +58,9 @@ try {
     foreach ($path in $env:LOCALAPPDATA, $menu, "$sandbox\scripts\windows", "$sandbox\target\release") {
         [void][IO.Directory]::CreateDirectory($path)
     }
-    $portableEntries = @('snaprust.exe', '使用说明.txt')
+    $portableEntries = @('snaprust.exe', '使用说明.txt') + $notices
     $scripts = @('安装.cmd', '卸载.cmd', 'setup.ps1')
-    $sources = @('Cargo.toml', 'scripts\package-windows.ps1', 'scripts\windows\使用说明.txt')
+    $sources = @('Cargo.toml', 'scripts\package-windows.ps1', 'scripts\windows\使用说明.txt') + $notices
     foreach ($item in $sources) { [IO.File]::Copy("$source\$item", "$sandbox\$item") }
     $script = Join-Path $sandbox 'scripts\package-windows.ps1'
     # A custom build must work without the default target or any installer files.
@@ -94,6 +97,11 @@ try {
     if ((Get-FileHash -LiteralPath $exe).Hash -ne (Get-FileHash -LiteralPath "$sandbox\target\release\snaprust.exe").Hash) {
         throw 'Release bytes changed.'
     }
+    foreach ($item in $notices) {
+        if ((Get-FileHash -LiteralPath "$app\$item").Hash -ne (Get-FileHash -LiteralPath "$source\$item").Hash) {
+            throw "Installed notice differs from $item."
+        }
+    }
     & "$app\setup.ps1" uninstall
     if ([IO.Directory]::Exists($app) -or [IO.File]::Exists($link)) { throw 'Incomplete uninstall.' }
 
@@ -106,12 +114,20 @@ try {
         throw 'Removed files before verifying ownership.'
     }
     [IO.File]::Delete($link)
+    # Simulate a legacy receipt and an unrelated LICENSE in the app folder.
+    $receipt = Join-Path $app '.snaprust-install.json'
+    $record = [IO.File]::ReadAllText($receipt) | ConvertFrom-Json
+    foreach ($item in $notices) { $record.hashes.PSObject.Properties.Remove($item) }
+    [IO.File]::WriteAllText($receipt, ($record | ConvertTo-Json))
+    [IO.File]::Delete("$app\THIRD_PARTY_NOTICES.txt")
+    [IO.File]::WriteAllText("$app\LICENSE", 'user')
     & $setup uninstall
-    if ([IO.File]::Exists($exe) -or [IO.File]::ReadAllText($userFile) -ne 'user') {
+    if ([IO.File]::Exists($exe) -or [IO.File]::ReadAllText($userFile) -ne 'user' -or
+        [IO.File]::ReadAllText("$app\LICENSE") -ne 'user') {
         throw 'Selective uninstall failed.'
     }
     Assert-Refused { & $setup uninstall } '找不到安装记录'
-    Write-Output 'Portable and installer ZIP contents, SHA-256, install, uninstall and ownership checks passed.'
+    Write-Output 'Portable and installer ZIP contents, SHA-256, licenses, install, uninstall and ownership checks passed.'
 } finally {
     $env:LOCALAPPDATA = $localRoot
     $env:APPDATA = $roamingRoot

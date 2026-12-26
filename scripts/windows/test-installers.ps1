@@ -10,6 +10,8 @@ Set-StrictMode -Version Latest
 if ($env:OS -ne 'Windows_NT') { throw 'Run this test on Windows.' }
 
 $build = Join-Path $PSScriptRoot 'build-installers.ps1'
+$source = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$notices = @('LICENSE', 'THIRD_PARTY_NOTICES.txt')
 $WixBin = (Get-Item -LiteralPath $WixBin).FullName
 $Executable = (Get-Item -LiteralPath $Executable).FullName
 $expectedHash = (Get-FileHash -LiteralPath $Executable -Algorithm SHA256).Hash
@@ -73,7 +75,7 @@ function New-TestPackage([string] $Version) {
             throw 'A test package may only upgrade the generated test family.'
         }
         $components = @(Get-MsiTable $db Component @('Directory_'))
-        $keys = @(Get-MsiTable $db Registry @('Key'))
+        $keys = @(Get-MsiTable $db Registry @('Key', 'Name'))
         $shortcuts = @(Get-MsiTable $db Shortcut @('Directory_', 'Name'))
         $product = [guid]::ParseExact($properties.ProductCode, 'B').ToString('B').ToUpperInvariant()
         # MSI DefaultDir may contain a short name before the long name.
@@ -83,8 +85,9 @@ function New-TestPackage([string] $Version) {
             (Get-ProductState $product) -ne -1 -or
             $directories.TempFolder.Directory_Parent -ne 'TARGETDIR' -or
             $directories.INSTALLDIR.Directory_Parent -ne 'TempFolder' -or $target -ne $appName -or
-            $components.Count -ne 1 -or $components[0].Directory_ -ne 'INSTALLDIR' -or
-            $keys.Count -ne 1 -or $keys[0].Key -ne "Software\$appName\Installer" -or
+            $components.Count -ne 2 -or ($components | Where-Object Directory_ -ne 'INSTALLDIR') -or
+            $keys.Count -ne 2 -or ($keys | Where-Object Key -ne "Software\$appName\Installer") -or
+            (Compare-Object @('Version', 'License') $keys.Name) -or
             $shortcuts.Count -ne 1 -or $shortcuts[0].Directory_ -ne 'INSTALLDIR' -or
             $shortcuts[0].Name.Split('|')[-1] -ne 'SnapRust') {
             throw "Refusing to install a package outside the test family or directory ($Version)."
@@ -108,6 +111,11 @@ function Assert-Installation($Current, $Other) {
     }
     if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $expectedHash) {
         throw 'The installed executable differs from the release binary.'
+    }
+    foreach ($name in $notices) {
+        if ((Get-FileHash -LiteralPath "$app\$name").Hash -ne (Get-FileHash -LiteralPath "$source\$name").Hash) {
+            throw "Installed notice differs from $name."
+        }
     }
     if (![IO.File]::Exists($link) -or $shell.CreateShortcut($link).TargetPath -ne $exe) {
         throw 'Missing or misdirected test shortcut.'
@@ -153,6 +161,7 @@ try {
 
     Invoke-TestInstaller $msiexec "/x $($refresh.Product) /qn /norestart"
     if ((Get-ProductState $refresh.Product) -ne -1 -or (Test-Path -LiteralPath $exe) -or
+        ($notices | Where-Object { Test-Path -LiteralPath "$app\$_" }) -or
         (Test-Path -LiteralPath $link) -or [IO.File]::ReadAllText($userFile) -ne $testId) {
         throw 'Uninstall left registered files or removed the user file.'
     }
@@ -168,4 +177,4 @@ try {
     if ($packages.Count) { Remove-TestDirectory $app }
     Remove-TestDirectory $folder
 }
-Write-Output 'EXE install, MSI upgrade, same-version refresh, downgrade refusal, SHA-256, shortcut and uninstall checks passed.'
+Write-Output 'EXE install, MSI upgrade, same-version refresh, downgrade refusal, SHA-256, licenses, shortcut and uninstall checks passed.'

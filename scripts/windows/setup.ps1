@@ -42,7 +42,8 @@ $app = Get-UserFolder $env:LOCALAPPDATA 'Programs\SnapRust'
 $menu = Get-UserFolder $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
 $shortcut = Join-Path $menu 'SnapRust.lnk'
 $receipt = Join-Path $app '.snaprust-install.json'
-$payload = @('snaprust.exe', '使用说明.txt', '卸载.cmd', 'setup.ps1')
+$notices = @('LICENSE', 'THIRD_PARTY_NOTICES.txt')
+$payload = @('snaprust.exe', '使用说明.txt', '卸载.cmd', 'setup.ps1') + $notices
 
 function Install-SnapRust {
     foreach ($name in $payload) {
@@ -103,6 +104,8 @@ function Uninstall-SnapRust {
     # before removing any, and leave user-added files and folders in place.
     $owned = [Collections.Generic.List[string]]::new()
     foreach ($name in $payload + 'SnapRust.lnk') {
+        # Earlier receipts do not own any license files added by the user.
+        if ($name -in $notices -and !$record.hashes.PSObject.Properties[$name]) { continue }
         $path = if ($name -eq 'SnapRust.lnk') { $shortcut } else { Join-Path $app $name }
         if (Test-Path -LiteralPath $path) {
             if ((Get-FileDigest $path) -cne $record.hashes.$name) {

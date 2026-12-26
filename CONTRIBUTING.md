@@ -10,6 +10,21 @@ cargo test --locked -p snaprust-core
 
 日常开发沿用当前版本和构建号。发布时核对 Cargo.toml、Cargo.lock 中的 snaprust 版本与 scripts/Info.plist 的 CFBundleShortVersionString 一致。重新签名可能导致 macOS 重新请求权限，测试时复用已授权的应用包。
 
+## 许可与发布
+
+本项目采用 [GPL-3.0-only](LICENSE)。引入第三方代码、图标或其他资源时，请记录来源和适用许可。更换依赖、目标平台或 Rust 工具链时，核对两个平台的实际依赖和随附声明，更新 [第三方许可文件](THIRD_PARTY_NOTICES.txt)。
+
+维护者在发布所用的 Rust 工具链下运行以下命令。生成脚本需要 Python 3.11 以上版本、Rust 自带的标准库版权清单和网络连接。日常构建直接使用仓库内的声明文件。
+
+```sh
+python scripts/third-party-notices.py
+python scripts/third-party-notices.py --check
+```
+
+脚本合并 Windows x64 和 macOS arm64 的 Cargo 依赖，保留构建依赖，排除仅用于测试的依赖。请复核新组件的许可、额外声明和非 Cargo 资源。若补充许可的上游文件发生变化，先核对正文及来源，再更新脚本中的校验值。
+
+制作发布包时，确认程序随附 `LICENSE` 和 `THIRD_PARTY_NOTICES.txt`。Windows 将它们放在主程序旁，macOS 放在 `SnapRust.app/Contents/Resources`。在下载链接旁按平台提供可免费下载的相应完整源码，包含构建脚本和锁定依赖的获取方式。更新同版本的安装包时同步更新源码链接与校验值，保留历史构建对应的源码。若标签指向其他提交，请明确链接实际构建所用的提交和源码归档。
+
 ## 第一次运行 macOS 版
 
 ```sh

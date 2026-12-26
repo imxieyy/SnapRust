@@ -66,9 +66,18 @@
         <RemoveFolder Id="RemoveEmptyPrograms" Directory="UserPrograms" On="uninstall" />
         <?endif ?>
       </Component>
+      <!-- Keep the existing app component intact when upgrading earlier builds. -->
+      <Component Id="Licenses" Guid="$(var.LicenseCode)" Win64="yes">
+        <File Id="SnapRustLicense" Name="LICENSE" Source="$(sys.SOURCEFILEDIR)..\..\LICENSE" />
+        <File Id="ThirdPartyNotices" Name="THIRD_PARTY_NOTICES.txt"
+              Source="$(sys.SOURCEFILEDIR)..\..\THIRD_PARTY_NOTICES.txt" />
+        <RegistryValue Root="HKCU" Key="Software\$(var.ProductName)\Installer"
+                       Name="License" Type="string" Value="GPL-3.0-only" KeyPath="yes" />
+      </Component>
     </DirectoryRef>
     <Feature Id="Application" Title="SnapRust" Level="1">
       <ComponentRef Id="DesktopApplication" />
+      <ComponentRef Id="Licenses" />
     </Feature>
   </Product>
 </Wix>
