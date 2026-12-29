@@ -102,6 +102,7 @@ unsafe extern "C" {
         provider: *mut c_void,
         w: u32,
         h: u32,
+        stride: usize,
         bgra: bool,
         display: u32,
         x: f64,

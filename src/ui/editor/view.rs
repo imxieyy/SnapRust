@@ -12,10 +12,11 @@ use crate::{
     ui::{ACCENT, WHITE},
 };
 use gpui::{
-    Bounds, Context, CursorStyle, Div, FontWeight, MouseButton, ObjectFit, Point, ScrollEvent,
-    Size, Window, div, img, point, prelude::*, px, rgb, rgba, size,
+    Bounds, Context, CursorStyle, Div, FontWeight, MouseButton, Point, RenderImage, ScrollEvent,
+    Size, Window, canvas, div, fill, point, prelude::*, px, rgb, rgba, size,
 };
 use snaprust_core::annotations::{self, Grip};
+use std::sync::Arc;
 
 const EDGE: u32 = 0x60CCFF;
 const LABEL: u32 = 0xF2F3F5;
@@ -138,6 +139,29 @@ impl Viewport {
         let rightmost = (self.size.width - width - SCREEN_MARGIN).max(SCREEN_MARGIN);
         x.clamp(SCREEN_MARGIN, rightmost)
     }
+}
+
+// Frozen frames and preview patches are already decoded, single-frame BGRA.
+// Fill the exact viewport bounds without pulling in GPUI's file/URL decoders.
+fn texture_layer(rect: Bounds<f32>, image: Arc<RenderImage>) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            if window
+                .paint_image(bounds, bounds, Default::default(), image, 0, false)
+                .is_err()
+            {
+                // A failed patch must not expose the pixels under a redaction.
+                window.paint_quad(fill(bounds, rgb(0x28292c)));
+                Editor::preview_error(window, cx);
+            }
+        },
+    )
+    .absolute()
+    .left(px(rect.left()))
+    .top(px(rect.top()))
+    .w(px(rect.size.width))
+    .h(px(rect.size.height))
 }
 
 fn area(x: f32, y: f32, width: f32, height: f32) -> Div {
@@ -335,15 +359,7 @@ impl Editor {
             )
             .when_some(self.capture.image.texture(), |layer, texture| {
                 let frame = viewport.bounds(self.capture.image.bounds());
-                layer.child(
-                    img(texture)
-                        .absolute()
-                        .left(px(frame.left()))
-                        .top(px(frame.top()))
-                        .w(px(frame.size.width))
-                        .h(px(frame.size.height))
-                        .object_fit(ObjectFit::Fill),
-                )
+                layer.child(texture_layer(frame, texture))
             })
     }
 
@@ -356,16 +372,7 @@ impl Editor {
     ) -> Div {
         let size = bounds.size;
         for (rect, texture) in self.preview.layers() {
-            let patch = viewport.bounds(rect);
-            view = view.child(
-                img(texture.clone())
-                    .absolute()
-                    .left(px(patch.left()))
-                    .top(px(patch.top()))
-                    .w(px(patch.size.width))
-                    .h(px(patch.size.height))
-                    .object_fit(ObjectFit::Fill),
-            );
+            view = view.child(texture_layer(viewport.bounds(rect), texture.clone()));
         }
         view = shade_outside(view, bounds, viewport.size).child(
             area(bounds.left(), bounds.top(), size.width, size.height)
@@ -441,8 +448,57 @@ impl Editor {
     }
 }
 
+impl Editor {
+    // Wait for GPUI to release the render borrow. Closing this particular
+    // window discards the callback, even if a new editor is already open.
+    pub(super) fn preview_error(window: &Window, cx: &mut gpui::App) {
+        window.defer(cx, |window, cx| {
+            if let Some(editor) = window.root::<Editor>().flatten() {
+                editor.update(cx, |view, cx| {
+                    view.preview_failed = true;
+                    cx.notify();
+                });
+            }
+        });
+    }
+
+    // Keep committed edits. Never present a missing texture as a redaction.
+    fn retry_screen(&self, cx: &Context<Self>) -> Div {
+        div()
+            .size_full()
+            .bg(rgb(0x28292c))
+            .track_focus(&self.focus)
+            .child(prompt("预览失败。单击重试，或按 Esc 退出截图。"))
+            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, _| {
+                if event.keystroke.key == "escape" && !event.is_held && view.can_close_window() {
+                    window.remove_window();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _, window, cx| {
+                    if !view.can_close_window() {
+                        return;
+                    }
+                    view.preview_failed = false;
+                    view.draft = None;
+                    view.cancel_mark_selection();
+                    if view.drag.take().is_some() {
+                        view.crop = Some(view.last_valid_crop);
+                    }
+                    view.needs_preview = true;
+                    view.focus.focus(window, cx);
+                    cx.notify();
+                }),
+            )
+    }
+}
+
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.preview_failed {
+            return self.retry_screen(cx);
+        }
         let viewport = self.viewport(window);
         self.refresh_preview(
             window,

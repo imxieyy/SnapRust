@@ -61,6 +61,7 @@ pub struct Editor {
     // The crop and all marks remain in source pixels. Preview images are disposable.
     preview: preview::Preview,
     needs_preview: bool,
+    preview_failed: bool,
     ocr: OcrCache,
     reader: Option<reader::Reader>,
     recognition_hint: Option<gpui::Task<()>>,
@@ -124,6 +125,7 @@ impl Editor {
 
             preview: preview::Preview::default(),
             needs_preview: false,
+            preview_failed: false,
             ocr: OcrCache::default(),
             reader: None,
             recognition_hint: None,
@@ -326,6 +328,7 @@ impl Editor {
 
     fn can_edit(&self) -> bool {
         self.state == EditorState::Ready
+            && !self.preview_failed
             && self.drag.is_none()
             && self.mark_drag.is_none()
             && self.draft.is_none()

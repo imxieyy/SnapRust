@@ -13,6 +13,24 @@ output="$destination/SnapRust.app"
 identity="${SNAPRUST_SIGN_IDENTITY:--}"
 notices=(LICENSE THIRD_PARTY_NOTICES.txt)
 
+build_release() {
+    # Strip removes symbols, but Rust source locations can still contain the
+    # developer's home directory. Encoded flags keep paths with spaces intact.
+    local sep=$'\x1f' flags="${CARGO_ENCODED_RUSTFLAGS:-}" flag
+    if [[ -z "${CARGO_ENCODED_RUSTFLAGS+x}" && -n "${RUSTFLAGS:-}" ]]; then
+        local -a extra
+        read -r -a extra <<< "$RUSTFLAGS"
+        for flag in "${extra[@]}"; do
+            flags+="${flags:+$sep}$flag"
+        done
+    fi
+    # rustc uses the last matching prefix. Prefer specific directories.
+    for flag in "$HOME=/home" "$PWD=/snaprust" "${CARGO_HOME:-$HOME/.cargo}=/cargo"; do
+        flags+="${flags:+$sep}--remap-path-prefix=$flag"
+    done
+    CARGO_ENCODED_RUSTFLAGS="$flags" cargo build -p snaprust --locked --release
+}
+
 check_destination() {
     if [[ -L "$output" ]]; then
         echo "目标路径是符号链接，未覆盖。" >&2
@@ -57,7 +75,7 @@ for notice in "${notices[@]}"; do
         exit 1
     fi
 done
-cargo build -p snaprust --locked --release
+build_release
 mkdir -p "$destination"
 stage="$(mktemp -d "$destination/.snaprust-build.XXXXXX")"
 trap cleanup EXIT

@@ -101,20 +101,14 @@ static NSView *shortcutStrip(HiddenPanel *panel) {
     abort();
 }
 
-static BOOL displays(NSView *view, NSString *text) {
-    if ([view isKindOfClass:NSTextField.class] && [[(NSTextField *)view stringValue] isEqual:text]) return YES;
-    for (NSView *part in view.subviews) {
-        if (displays(part, text)) return YES;
-    }
-    return NO;
-}
-
 static void shortcutHelpDuringSelection(void) {
     HiddenPanel *panel = start();
     NSView *strip = shortcutStrip(panel);
+    assert(!strip.hidden && NSContainsRect(panel.contentView.bounds, strip.frame));
+    mouse(panel, NSEventTypeMouseMoved, 170, 30);
     NSRect home = strip.frame;
     assert(!strip.hidden && NSMinX(home) == 16 && NSMaxY(home) == 104);
-    assert(displays(strip, @"⌘A") && displays(strip, @"Esc"));
+    assert([strip.accessibilityLabel isEqualToString:@"⌘A 全屏\nEsc 取消"]);
     assert(NSContainsRect(panel.contentView.bounds, home));
     assert([panel.contentView hitTest:NSMakePoint(42, 90)] == panel.contentView);
     mouse(panel, NSEventTypeLeftMouseDown, 140, 60);
@@ -131,8 +125,8 @@ static void shortcutHelpDuringSelection(void) {
     panel = [[HiddenPanel alloc] initWithFrame:NSMakeRect(-4096, -3072, 720, 340)];
     [panel beginWithWindows:@[] completion:^(CGRect region) { assert(CGRectIsNull(region)); }];
     strip = shortcutStrip(panel);
-    assert(!strip.hidden && displays(strip, @"框选") && displays(strip, @"选窗口"));
-    assert(displays(strip, @"全屏") && displays(strip, @"取消"));
+    assert(!strip.hidden && !strip.subviews.count && [strip.accessibilityRole isEqual:NSAccessibilityStaticTextRole]);
+    assert([strip.accessibilityLabel isEqualToString:@"拖动 框选\n单击 选窗口\n⌘A 全屏\nEsc 取消"]);
     mouse(panel, NSEventTypeLeftMouseDown, 20, 308);
     mouse(panel, NSEventTypeLeftMouseDragged, 71, 320);
     assert(!strip.hidden);
@@ -241,6 +235,32 @@ static void selectWindow(void) {
     check(CGRectMake(0, 0, 200, 120));
 }
 
+static void dragBackToStart(void) {
+    // The release itself can be the first event back at the anchor.
+    for (int coalesced = 0; coalesced < 2; ++coalesced) {
+        HiddenPanel *panel = start();
+        mouse(panel, NSEventTypeLeftMouseDown, 70, 55);
+        mouse(panel, NSEventTypeLeftMouseDragged, 183, 111);
+        if (!coalesced) mouse(panel, NSEventTypeLeftMouseDragged, 70, 55);
+        mouse(panel, NSEventTypeLeftMouseUp, 70, 55);
+        assert(!callbacks && panel.shown);
+        checkLabel(panel, CGRectNull);
+        checkGuides(panel, 70, 55, YES);
+        assert(!shortcutStrip(panel).hidden);
+        key(panel, kVK_Return, @"\r", 0);
+        assert(!callbacks && panel.shown);
+
+        mouse(panel, NSEventTypeLeftMouseDown, 70, 55);
+        if (coalesced) {
+            mouse(panel, NSEventTypeLeftMouseUp, 70, 55);
+            check(front());
+        } else {
+            mouse(panel, NSEventTypeLeftMouseUp, -5, 12);
+            check(CGRectMake(0, 12, 70, 43));
+        }
+    }
+}
+
 static void cancelAndRestart(void) {
     HiddenPanel *stale = start();
     mouse(stale, NSEventTypeLeftMouseDown, 10, 40);
@@ -334,11 +354,12 @@ int main(void) {
         followPointer();
         dragAndClip();
         selectWindow();
+        dragBackToStart();
         cancelAndRestart();
         measuredRegions();
         releaseAfterCancellation();
         probeCancelsEverySelection();
-        puts("PASS: live screenshot and OCR picker, persistent shortcut strip, full crosshair, reverse drag, clipping, windows, blank, full screen and cancellation");
+        puts("PASS: live screenshot and OCR picker, persistent shortcut strip, full crosshair, reverse drag, drag back to start, clipping, windows, blank, full screen and cancellation");
     }
     return 0;
 }

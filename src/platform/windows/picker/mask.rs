@@ -221,30 +221,41 @@ impl Mask {
         }
     }
 
-    fn label_width(&self, text: &[u16]) -> i32 {
+    fn text_width(&self, text: &[u16]) -> i32 {
         let mut extent = SIZE::default();
         // SAFETY: The UTF-16 slice and output size stay live during measurement.
         unsafe { GetTextExtentPoint32W(self.dc, text.as_ptr(), text.len() as i32, &mut extent) };
-        extent.cx + self.px(22)
+        extent.cx
     }
 
     fn shortcut_bar(&mut self) -> Option<ShortcutBar> {
         let [width, height] = self.monitor.size.map(|v| v as i32);
         let margin = self.px(16);
-        let h = self.px(34);
-        if height < 2 * margin + h {
-            return None;
-        }
-        let (text, w) = [
-            "拖动 框选   ·   单击 选窗口   ·   Ctrl+A 全屏   ·   Esc 取消",
-            "Ctrl+A 全屏   ·   Esc 取消",
-            "Esc 取消",
+        let (pad_x, pad_y, gap, row) = (self.px(10), self.px(6), self.px(12), self.px(18));
+        let lines = [
+            ("拖动", "框选"),
+            ("单击", "选窗口"),
+            ("Ctrl+A", "全屏"),
+            ("Esc", "取消"),
         ]
-        .into_iter()
-        .find_map(|label| {
-            let text: Vec<u16> = label.encode_utf16().collect();
-            let w = self.label_width(&text);
-            (w <= width - 2 * margin).then_some((text, w))
+        .map(|(key, label)| {
+            (
+                key.encode_utf16().collect::<Vec<_>>(),
+                label.encode_utf16().collect::<Vec<_>>(),
+            )
+        });
+        // Fit complete rows, reserving space to raise the full list above the pointer.
+        let (visible, key_width, w, h) = [4, 2, 1].into_iter().find_map(|count| {
+            let visible = &lines[lines.len() - count..];
+            let key_width = visible.iter().map(|(key, _)| self.text_width(key)).max()?;
+            let label_width = visible
+                .iter()
+                .map(|(_, label)| self.text_width(label))
+                .max()?;
+            let w = 2 * pad_x + key_width + gap + label_width;
+            let h = 2 * pad_y + count as i32 * row;
+            let fits = w + 2 * margin <= width && h + 2 * margin <= height;
+            (fits && (count < 4 || height >= self.px(228))).then_some((visible, key_width, w, h))
         })?;
         let bounds = RECT {
             left: margin,
@@ -252,7 +263,28 @@ impl Mask {
             right: margin + w,
             bottom: height - margin,
         };
-        self.paint_label(bounds, &text);
+        self.paint_panel(bounds, |mask| {
+            let left = bounds.left + pad_x;
+            for (i, (key, label)) in visible.iter().enumerate() {
+                let top = bounds.top + pad_y + i as i32 * row;
+                let column = RECT {
+                    left,
+                    top,
+                    right: left + key_width,
+                    bottom: top + row,
+                };
+                mask.draw_text(column, key, DT_LEFT);
+                mask.draw_text(
+                    RECT {
+                        left: column.right + gap,
+                        right: bounds.right - pad_x,
+                        ..column
+                    },
+                    label,
+                    DT_LEFT,
+                );
+            }
+        });
         let mut bar = ShortcutBar {
             bounds,
             pixels: vec![0; (w * h) as usize],
@@ -264,7 +296,7 @@ impl Mask {
     fn dimensions(&mut self, [x, y, w, h]: Rect, shortcuts: Option<&ShortcutBar>) {
         let [width, height] = self.monitor.size.map(|v| v as i32);
         let text: Vec<_> = format!("{w} × {h} px").encode_utf16().collect();
-        let width_label = self.label_width(&text).min(width);
+        let width_label = (self.text_width(&text) + self.px(22)).min(width);
         let height_label = self.px(30).min(height);
         let gap = self.px(8);
         let above = y as i32 - height_label - gap;
@@ -282,28 +314,32 @@ impl Mask {
             right: left + width_label,
             bottom: top + height_label,
         };
-        self.paint_label(bounds, &text);
+        self.paint_panel(bounds, |mask| mask.draw_text(bounds, &text, DT_CENTER));
     }
 
-    fn paint_label(&mut self, mut bounds: RECT, text: &[u16]) {
-        let width = self.monitor.size[0] as usize;
-        let rows = bounds.top as usize * width..bounds.bottom as usize * width;
-        let cols = bounds.left as usize..bounds.right as usize;
-        for row in self.pixels()[rows.clone()].chunks_exact_mut(width) {
-            row[cols.clone()].fill(0xff172339);
-        }
-        // SAFETY: Clipped text is rendered only over the opaque label. GDI can
-        // clear alpha on glyphs, so flush before restoring the label's alpha.
+    fn draw_text(&self, mut bounds: RECT, text: &[u16], align: DRAW_TEXT_FORMAT) {
+        // SAFETY: The UTF-16 slice and clipping rectangle outlive the GDI call.
         unsafe {
             DrawTextW(
                 self.dc,
                 text.as_ptr(),
                 text.len() as i32,
                 &mut bounds,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
-            GdiFlush();
         }
+    }
+
+    fn paint_panel(&mut self, bounds: RECT, paint: impl FnOnce(&Self)) {
+        let width = self.monitor.size[0] as usize;
+        let rows = bounds.top as usize * width..bounds.bottom as usize * width;
+        let cols = bounds.left as usize..bounds.right as usize;
+        for row in self.pixels()[rows.clone()].chunks_exact_mut(width) {
+            row[cols.clone()].fill(0xff172339);
+        }
+        paint(self);
+        // SAFETY: Flush the pending glyph draws before restoring the DIB's alpha.
+        unsafe { GdiFlush() };
         for row in self.pixels()[rows].chunks_exact_mut(width) {
             for pixel in &mut row[cols.clone()] {
                 *pixel |= 0xff000000;
@@ -370,7 +406,7 @@ mod tests {
 
     #[test]
     fn shortcuts_follow_dpi_and_avoid_the_pointer_without_disappearing() {
-        for (width, dpi) in [(1280, 96), (640, 144), (480, 192)] {
+        for (width, dpi, rows) in [(1280, 96, 4), (640, 144, 4), (480, 192, 2)] {
             let monitor = Monitor {
                 id: 1,
                 origin: [-1280, 0],
@@ -390,6 +426,7 @@ mod tests {
                 let bar = mask.shortcuts.as_ref().unwrap().bounds;
                 assert_eq!(bar.left, margin);
                 assert!(bar.right <= width as i32 - margin);
+                assert_eq!(bar.bottom - bar.top, 2 * mask.px(6) + rows * mask.px(18));
                 assert_eq!(
                     mask.pixels()[bar.top as usize * width as usize + bar.left as usize],
                     0xff172339
@@ -400,6 +437,38 @@ mod tests {
             assert!(positions[1] < positions[0]);
             assert_eq!(positions[1], positions[2]);
             assert_eq!(positions[0], positions[3]);
+        }
+    }
+
+    #[test]
+    fn shortcut_rows_have_two_left_aligned_columns_on_one_background() {
+        for (height, rows) in [(320, 4), (160, 2), (70, 1)] {
+            let mask = Mask::new(Monitor {
+                id: 1,
+                origin: [0, 0],
+                size: [480, height],
+                dpi: 96,
+            })
+            .unwrap();
+            let bar = mask.shortcuts.as_ref().unwrap();
+            let width = (bar.bounds.right - bar.bounds.left) as usize;
+            assert_eq!(bar.pixels.len(), width * (12 + 18 * rows));
+            let widest = if rows == 4 { "选窗口" } else { "取消" };
+            let label_x =
+                width - 10 - mask.text_width(&widest.encode_utf16().collect::<Vec<_>>()) as usize;
+            let ink = |line: usize, start: usize, end: usize| {
+                bar.pixels
+                    .chunks_exact(width)
+                    .skip(6 + line * 18)
+                    .take(18)
+                    .any(|row| row[start..end].iter().any(|&px| px != 0xff172339))
+            };
+            for line in 0..rows {
+                assert!(!ink(line, 0, 10));
+                assert!(ink(line, 10, 20));
+                assert!(!ink(line, label_x - 12, label_x));
+                assert!(ink(line, label_x, label_x + 10));
+            }
         }
     }
 

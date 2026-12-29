@@ -201,6 +201,7 @@ pub fn pin(image: &Picture, display: u32, placement: [f64; 4], source: &Window) 
             provider.as_ptr(),
             image.width(),
             image.height(),
+            image.width() as usize * 4,
             false,
             display,
             x,
@@ -212,26 +213,29 @@ pub fn pin(image: &Picture, display: u32, placement: [f64; 4], source: &Window) 
     }
 }
 
-pub(crate) fn pin_long_image(frame: &FrozenFrame, source: &Window) -> bool {
-    // The native panel owns the texture through its CGImage even when GPUI
-    // closes the editor. Never reinterpret a padded surface as a packed image.
-    if frame.stride() != frame.width() as usize * 4 {
-        return false;
-    }
+pub(crate) fn pin_frame(
+    frame: &FrozenFrame,
+    display: u32,
+    placement: [f64; 4],
+    source: &Window,
+) -> bool {
     let provider = Provider::frame(frame);
-    // SAFETY: Packed BGRA, no source offset. Display zero requests a fitted
-    // pin. AppKit borrows the view on the main thread for focus handoff only.
+    let [x, y, w, h] = placement;
+    // SAFETY: The CGImage retains the provider and its immutable BGRA surface
+    // or texture. Frame construction checked stride * height against its length.
+    // AppKit borrows the view only on the main thread during this call.
     unsafe {
         ffi::sr_pin(
             provider.as_ptr(),
             frame.width(),
             frame.height(),
+            frame.stride(),
             true,
-            0,
-            0.,
-            0.,
-            0.,
-            0.,
+            display,
+            x,
+            y,
+            w,
+            h,
             appkit(source),
         )
     }

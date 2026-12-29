@@ -136,7 +136,25 @@ async fn exercise_editor(cx: &mut AsyncApp) {
             )
             .await
             .unwrap();
-        if name == "cover" {
+        if name == "editing" {
+            // A failed upload must block sharing, then restore the same redaction.
+            handle.update(cx, |v, w, cx| v.fail_preview(w, cx)).unwrap();
+            handle
+                .update(cx, |v, _, _| v.check_preview_retry(true))
+                .unwrap();
+            let window: AnyWindowHandle = handle.into();
+            window.update(cx, |_, w, cx| w.draw(cx).clear(cx)).unwrap();
+            // Esc and retry must not interrupt an export already in progress.
+            dispatch(window, cx, key("escape"));
+            click(window, cx, 400., 300.);
+            handle
+                .update(cx, |v, _, _| v.finish_pending_export())
+                .unwrap();
+            click(handle.into(), cx, 400., 300.);
+            handle
+                .update(cx, |v, _, _| v.check_preview_retry(false))
+                .unwrap();
+        } else if name == "cover" {
             exercise_cover(handle, cx);
         } else if name == "cover-compact" {
             // Open More, pick Cover and hit both ends of the narrow palette.

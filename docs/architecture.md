@@ -125,6 +125,8 @@ macOS 的[快捷键设置](../native/macos/desktop/ShortcutSettings.m) 只在录
 
 macOS 真实截图优先使用 [IOSurface](../src/platform/macos/surface.rs)，由 [Bridge.m](../native/macos/Bridge.m) 在 GPUI 交互层下方按原位置显示。合成器、取色器和 Vision 共用这份只读底图。更新选区或关闭窗口时移除旧底图，最后一个读者释放原生引用和读锁。创建或挂载失败时改用紧密排列的 GPUI 纹理。练习图和 Windows 文件预览都使用纹理。
 
+[编辑器](../src/ui/editor/view.rs) 通过 GPUI 的 `canvas` 和 `Window::paint_image` 绘制已解码的单帧底图和标注分区，沿用相同的显示边界和缩放。上传纹理失败时，隐藏底图并暂停导出。单击可重试，已提交的标注会保留。
+
 [Preview](../src/ui/editor/preview.rs) 在原图与设备像素对齐时，按[标注范围分区](../src/ui/editor/preview/regions.rs)。相交矩形反复合并，组内按原图层顺序绘制，马赛克始终能读到之前的标注。超过 32 个分区时合并成一个局部区域。上一帧的底图、选区、布局与分区中的有序标注内容一致时，复用文字测量和纹理。切换底图、重裁、修改标注时释放受影响的纹理。
 
 macOS 的 [Text.m](../native/macos/Text.m) 为文字测量和导出使用同一套 Core Text 排版。预览把各行字形的实际边界向外扩展两个原图像素，覆盖抗锯齿边缘，再裁到选区。普通截图的像素未对齐时用一张完整选区纹理，只有标注覆盖的区域需要转换 BGRA 和 RGBA。长图在两种缩放模式下都只上传标注范围，避免拖动时反复重绘整张长图。
@@ -136,7 +138,9 @@ macOS 的 [Text.m](../native/macos/Text.m) 为文字测量和导出使用同一�
 - **截图内 OCR** 由 [reader.rs](../src/ui/editor/reader.rs) 管理。Vision 只检测文字位置，[reading.rs](../crates/snaprust-core/src/reading.rs) 按行排列字块。松开鼠标后，只把选中的文字条带放在中性底色上交给 OCR。已标注时复用同一份合成结果，避免重新计算马赛克网格。⌘A 单独触发整个选区的识别。
 - [Dialogs.m](../native/macos/Dialogs.m) 使用无动画面板展示完整结果。关闭时释放文本。只将用户选中的子串返回 Rust，校验会话后写入剪贴板。
 
-[图像所有权](../src/platform/macos/pixels.rs) 通过 Core Graphics 数据提供者桥接。定位文字时，无标注的选区取自冻结图，有标注的选区先合成为 RGBA。普通贴图持有裁剪和标注后的 RGBA 图。未裁剪、无标注的整张长图贴图直接借用原始 BGRA 纹理。贴图和编辑器各自持有引用，最后一个使用者释放提供者时，回调会归还对应的 Rust 引用。
+[图像所有权](../src/platform/macos/pixels.rs) 通过 Core Graphics 数据提供者桥接。定位文字时，无标注的选区取自冻结图，有标注的选区先合成为 RGBA。贴图和编辑器各自持有引用，最后一个使用者释放提供者时，回调会归还对应的 Rust 引用。
+
+macOS 普通截图和长图的[贴图路径](../src/ui/editor/effects.rs)按选区和标注选择像素来源。选区恰好等于整份底图且没有标注时，直接引用原始 BGRA 数据和实际行跨度。裁剪或添加图形标注后，仅复制选区内的像素，在独立的 BGRA 副本上合成。存在文字标注时使用原有 RGBA 合成器，保留系统文字和彩色字形的显示效果。三条路径均使用同一选区换算位置。
 
 [VisionBuffer.h](../native/macos/VisionBuffer.h) 统一管理文字定位和识别所用的 BGRA 像素缓冲。界面进程在 Vision 队列上把选区按原分辨率画入缓冲区，减少定位期间的临时内存。缓冲区准备失败时，仍可用原来的 CGImage 定位。
 

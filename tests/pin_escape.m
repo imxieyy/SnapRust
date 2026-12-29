@@ -77,7 +77,7 @@ static CGDataProviderRef makeProvider(const uint8_t *bytes, size_t size,
 
 static TestPanel *newPin(TestPanel *source) {
     CGDataProviderRef provider = makeProvider(NULL, 16 * 16 * 4, NULL);
-    CGImageRef image = SRCreatePinImage(provider, 16, 16, false);
+    CGImageRef image = SRCreatePinImage(provider, 16, 16, 64, false);
     CGDataProviderRelease(provider);
     assert(image);
     TestPanel *pin = panel();
@@ -287,7 +287,7 @@ static void testPinMenuState(void) {
 static void beginPinSave(SessionProbe *probe) {
     @autoreleasepool {
         CGDataProviderRef provider = makeProvider(NULL, 2 * 2 * 4, NULL);
-        CGImageRef image = SRCreatePinImage(provider, 2, 2, false);
+        CGImageRef image = SRCreatePinImage(provider, 2, 2, 8, false);
         CGDataProviderRelease(provider);
         TestPanel *pin = panel();
         SRPinView *view = [[SRPinView alloc] initWithImage:image frame:pin.frame controller:probe];
@@ -340,7 +340,7 @@ static void testConcurrentPinExports(void) {
     };
     [probe trackPin:panel() closing:nil];
     CGDataProviderRef provider = makeProvider(NULL, 2 * 2 * 4, NULL);
-    CGImageRef image = SRCreatePinImage(provider, 2, 2, false);
+    CGImageRef image = SRCreatePinImage(provider, 2, 2, 8, false);
     CGDataProviderRelease(provider);
     // Closing the last pin while two exports run must not release the
     // session or its shared provider after just the first completion.
@@ -374,23 +374,30 @@ static void testConcurrentPinExports(void) {
 }
 @end
 
-// A pristine long pin borrows the GPUI texture. Check the actual colors
-// drawn by Core Graphics after the editor drops its provider reference.
-static void testLongPinSource(void) {
-    static const uint8_t bgra[] = {19, 83, 209, 255, 230, 118, 41, 255};
-    const uint8_t expected[] = {209, 83, 19, 255, 41, 118, 230, 255};
-    uint8_t rendered[sizeof(expected)] = {0};
+// A provider can contain packed texture rows or padded IOSurface rows.
+// Padding is deliberately nonzero to catch a mistaken packed interpretation.
+static void testSharedPinSource(size_t stride) {
+    const uint8_t expected[] = {
+        209, 83, 19, 255, 41, 118, 230, 255,
+        50, 198, 10, 255, 241, 17, 75, 255,
+    };
+    uint8_t bgra[2 * 64];
+    memset(bgra, 0xa5, sizeof(bgra));
+    assert(stride == 8 || stride == 64);
+    memcpy(bgra, (uint8_t[]){19, 83, 209, 255, 230, 118, 41, 255}, 8);
+    memcpy(bgra + stride, (uint8_t[]){10, 198, 50, 255, 75, 17, 241, 255}, 8);
     unsigned releases = 0;
-    CGDataProviderRef provider = makeProvider(bgra, sizeof(bgra), &releases);
-    CGImageRef image = SRCreatePinImage(provider, 2, 1, true);
-    assert(image && CGImageGetDataProvider(image) == provider);
+    CGDataProviderRef provider = makeProvider(bgra, 2 * stride, &releases);
+    CGImageRef image = SRCreatePinImage(provider, 2, 2, stride, true);
+    assert(image && CGImageGetDataProvider(image) == provider && CGImageGetBytesPerRow(image) == stride);
     CGDataProviderRelease(provider);
     assert(!releases);
+    uint8_t rendered[sizeof(expected)] = {0};
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef target = CGBitmapContextCreate(rendered, 2, 1, 8, 8, space,
+    CGContextRef target = CGBitmapContextCreate(rendered, 2, 2, 8, 8, space,
         kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
     CGColorSpaceRelease(space);
-    CGContextDrawImage(target, CGRectMake(0, 0, 2, 1), image);
+    CGContextDrawImage(target, CGRectMake(0, 0, 2, 2), image);
     CGContextRelease(target);
     assert(!memcmp(rendered, expected, sizeof(expected)));
     CGImageRelease(image);
@@ -404,10 +411,12 @@ static void testPinSource(void) {
     };
     unsigned releases = 0;
     CGDataProviderRef provider = makeProvider(bytes, sizeof(bytes), &releases);
-    assert(!SRCreatePinImage(NULL, 1, 1, false));
-    assert(!SRCreatePinImage(provider, 0, 1, false));
-    assert(!SRCreatePinImage(provider, 1, 0, false));
-    assert(!SRCreatePinImage(provider, UINT32_MAX, UINT32_MAX, false));
+    assert(!SRCreatePinImage(NULL, 1, 1, 4, false));
+    assert(!SRCreatePinImage(provider, 0, 1, 0, false));
+    assert(!SRCreatePinImage(provider, 1, 0, 4, false));
+    assert(!SRCreatePinImage(provider, UINT32_MAX, UINT32_MAX, SIZE_MAX, false));
+    assert(!SRCreatePinImage(provider, 2, 2, 4, true));
+    assert(!SRCreatePinImage(provider, 2, 2, SIZE_MAX, true));
     assert(releases == 0);
     CGDataProviderRelease(provider);
     assert(releases == 1);
@@ -416,7 +425,7 @@ static void testPinSource(void) {
     ExportProbe *probe = [ExportProbe new];
     @autoreleasepool {
         provider = makeProvider(bytes, sizeof(bytes), &releases);
-        CGImageRef image = SRCreatePinImage(provider, 2, 2, false);
+        CGImageRef image = SRCreatePinImage(provider, 2, 2, 8, false);
         assert(image && CGImageGetDataProvider(image) == provider);
         CGDataProviderRelease(provider);
         SRPinView *view = [[SRPinView alloc] initWithImage:image
@@ -489,7 +498,8 @@ int main(void) {
         [[NSApplication sharedApplication] setActivationPolicy:NSApplicationActivationPolicyProhibited];
         pins = [TestController new];
         testPinSource();
-        testLongPinSource();
+        testSharedPinSource(8);
+        testSharedPinSource(64);
         testPinMenuState();
         testPendingSavePanel();
         testConcurrentPinExports();

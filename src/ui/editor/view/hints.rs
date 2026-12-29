@@ -1,15 +1,16 @@
 //! Passive help for the current screenshot. Only the editor renders these
 //! elements, so they never become part of the underlying image or its export.
-use super::{Editor, hud};
+use super::{Editor, WHITE};
 use crate::{
     platform::keys::primary_label,
     ui::{editor::bindings, toolbar::selection},
 };
-use gpui::{Bounds, Div, SharedString, Size, div, prelude::*, px, rgba};
+use gpui::{Bounds, Div, SharedString, Size, div, prelude::*, px, rgb, rgba};
 
 const INSET: f32 = 16.;
-const HEIGHT: f32 = 34.;
-const GAP: f32 = 14.;
+const ROW_HEIGHT: f32 = 18.;
+const PADDING: f32 = 6.;
+const COLUMN_GAP: f32 = 12.;
 
 struct Hint {
     key: SharedString,
@@ -24,36 +25,11 @@ impl Hint {
         }
     }
 
-    // A conservative fit for custom modifier combinations, without measuring
-    // or wrapping each label during a drag.
-    fn width(&self) -> f32 {
-        let key = self
-            .key
+    fn key_width(&self) -> f32 {
+        self.key
             .chars()
             .map(|c| if c.is_ascii() { 9. } else { 14. })
-            .sum::<f32>();
-        (key + 12.).max(22.) + 5. + self.label.chars().count() as f32 * 12.
-    }
-
-    fn render(self) -> Div {
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(5.))
-            .child(
-                div()
-                    .flex()
-                    .justify_center()
-                    .items_center()
-                    .min_w(px(22.))
-                    .h(px(20.))
-                    .px(px(5.))
-                    .rounded(px(4.))
-                    .bg(rgba(0xffffff21))
-                    .child(self.key),
-            )
-            .child(self.label)
+            .sum()
     }
 }
 
@@ -78,30 +54,54 @@ fn edit_keys() -> Vec<Hint> {
     hints
 }
 
-// Reserve Escape before fitting complete key/label pairs on narrow screens.
-fn fit(hints: &mut Vec<Hint>, escape: &'static str, available: f32) -> f32 {
+// Each shortcut occupies one line. Reserve a line for Escape and never
+// split a custom chord across rows, even in a small editor window.
+fn fit(hints: &mut Vec<Hint>, escape: &'static str, available: Size<f32>) -> f32 {
     let escape = Hint::new("Esc", escape);
-    let mut width = 22. + escape.width();
+    let mut key_width = escape.key_width();
+    let mut label_width = escape.label.chars().count() as f32 * 12.;
+    let mut height = 2. * PADDING + ROW_HEIGHT;
     hints.retain(|hint| {
-        let next = width + GAP + hint.width();
-        if next > available {
+        let key = key_width.max(hint.key_width());
+        let label = label_width.max(hint.label.chars().count() as f32 * 12.);
+        if key + COLUMN_GAP + label + 20. > available.width
+            || height + ROW_HEIGHT > available.height
+        {
             return false;
         }
-        width = next;
+        key_width = key;
+        label_width = label;
+        height += ROW_HEIGHT;
         true
     });
     hints.push(escape);
-    width
+    key_width + COLUMN_GAP + label_width + 20.
 }
 
-fn bottom_offset(screen: Size<f32>, width: f32, toolbar: Option<Bounds<f32>>) -> f32 {
+fn bottom_offset(screen: Size<f32>, strip: Size<f32>, toolbar: Option<Bounds<f32>>) -> f32 {
     if let Some(bar) = toolbar
-        && bar.left() < INSET + width + 8.
-        && bar.bottom() + 8. > screen.height - INSET - HEIGHT
+        && bar.left() < INSET + strip.width + 8.
+        && bar.bottom() + 8. > screen.height - INSET - strip.height
     {
-        return (screen.height - bar.top() + 8.).min(screen.height - HEIGHT);
+        return (screen.height - bar.top() + 8.).min(screen.height - strip.height);
     }
     INSET
+}
+
+// Two plain text columns share a line height. No interactive button or
+// per-key view is created, and every label stays aligned with its shortcut.
+fn text_columns(hints: &[Hint]) -> (String, String) {
+    let mut keys = String::new();
+    let mut labels = String::new();
+    for (i, hint) in hints.iter().enumerate() {
+        if i > 0 {
+            keys.push('\n');
+            labels.push('\n');
+        }
+        keys.push_str(&hint.key);
+        labels.push_str(hint.label);
+    }
+    (keys, labels)
 }
 
 impl Editor {
@@ -155,17 +155,44 @@ impl Editor {
 
     pub(super) fn shortcut_strip(&self, screen: Size<f32>, toolbar: Option<Bounds<f32>>) -> Div {
         let (mut hints, escape) = self.current_hints();
-        let width = fit(&mut hints, escape, screen.width - 2. * INSET);
-        hud()
+        let mut available = screen.map(|n| n - 2. * INSET);
+        let width = fit(&mut hints, escape, available);
+        let mut height = 2. * PADDING + ROW_HEIGHT * hints.len() as f32;
+        if let Some(bar) = toolbar
+            && bar.left() < INSET + width + 8.
+            && bar.bottom() + 8. > screen.height - INSET - height
+            && bar.top() < height + 8.
+        {
+            // Use whichever side of the toolbar has room for more lines.
+            available.height = (bar.top() - 8.).max(screen.height - bar.bottom() - INSET - 8.);
+            let count = ((available.height - 2. * PADDING) / ROW_HEIGHT) as usize;
+            let last = hints.pop().expect("Escape is always present");
+            hints.truncate(count.saturating_sub(1));
+            hints.push(last);
+            height = 2. * PADDING + ROW_HEIGHT * hints.len() as f32;
+        }
+        let (keys, labels) = text_columns(&hints);
+        div()
             .absolute()
             .left(px(INSET))
-            .bottom(px(bottom_offset(screen, width, toolbar)))
-            .h(px(HEIGHT))
+            .bottom(px(bottom_offset(
+                screen,
+                gpui::size(width, height),
+                toolbar,
+            )))
+            .flex()
+            .gap(px(COLUMN_GAP))
             .px(px(10.))
-            .gap(px(GAP))
+            .py(px(PADDING))
+            .text_color(rgb(WHITE))
+            .text_size(px(12.))
+            .line_height(px(ROW_HEIGHT))
+            .bg(rgba(0x191919d6))
+            .rounded(px(5.))
             .whitespace_nowrap()
             .hover(|style| style.opacity(0.28))
-            .children(hints.into_iter().map(Hint::render))
+            .child(div().child(keys))
+            .child(div().child(labels))
     }
 }
 
@@ -193,12 +220,20 @@ mod tests {
     #[test]
     fn narrow_screens_keep_escape_and_avoid_the_bottom_toolbar() {
         let mut hints = edit_keys();
-        let width = fit(&mut hints, "退出", 288.);
+        let width = fit(&mut hints, "退出", size(288., 120.));
         assert!(width <= 288.);
+        assert_eq!(hints.len(), 6);
+        let (keys, labels) = text_columns(&hints);
+        assert_eq!(keys.lines().count(), hints.len());
+        assert_eq!(labels.lines().count(), hints.len());
+        assert_eq!(labels.lines().last(), Some("退出"));
         assert_eq!(hints.last().unwrap().key.as_ref(), "Esc");
         let bar = Bounds::new(point(6., 390.), size(308., 78.));
-        let bottom = bottom_offset(size(320., 480.), width, Some(bar));
+        let bottom = bottom_offset(size(320., 480.), size(width, 120.), Some(bar));
         assert!(480. - bottom < bar.top());
-        assert_eq!(bottom_offset(size(320., 700.), width, Some(bar)), INSET);
+        assert_eq!(
+            bottom_offset(size(320., 700.), size(width, 120.), Some(bar)),
+            INSET
+        );
     }
 }

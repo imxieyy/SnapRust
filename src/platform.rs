@@ -61,7 +61,7 @@ pub(crate) use macos::{
     Surface, active_shortcut, capture_shortcut, choose_ocr_region, close_measurement_pin,
     draw_sample, launcher_tips, measure_cancel_sheet, measure_close_result, measure_pin_visible,
     measure_result_visible, measure_select_ocr, measure_start, measure_visible, more_tools,
-    overlay, pin_long_image, report_memory, retry_capture, session, show_launcher, show_ocr,
+    overlay, pin_frame, report_memory, retry_capture, session, show_launcher, show_ocr,
     show_settings, toggle_pins, uninstall,
 };
 #[cfg(all(target_os = "macos", feature = "visual-test"))]

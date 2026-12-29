@@ -2,9 +2,9 @@
 #import <AppKit/AppKit.h>
 
 // The image retains the provider for its lifetime. Caller releases the image.
-// Pins accept packed RGBA exports or the original packed BGRA long image.
+// A composited RGBA image is packed. An original BGRA surface may have padding.
 CGImageRef SRCreatePinImage(CGDataProviderRef provider, uint32_t width, uint32_t height,
-                           bool bgra) CF_RETURNS_RETAINED;
+                           size_t stride, bool bgra) CF_RETURNS_RETAINED;
 
 // Owns the floating windows and their focus handoff on the main thread.
 @interface SRPinController : NSObject

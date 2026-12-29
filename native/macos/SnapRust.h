@@ -156,8 +156,9 @@ bool sr_copy_text(const char *text);
 
 // A display ID of zero requests a centered pin. Otherwise position and size
 // are in points relative to the top left of the captured display.
-// Providers are borrowed. The pin or Vision request retains the data it needs.
-bool sr_pin(CGDataProviderRef provider, uint32_t w, uint32_t h, bool bgra, uint32_t display_id,
+// On the main thread, borrow stride * h bytes. The pin retains the provider
+// through its CGImage, independently of the lifetime of the editor window.
+bool sr_pin(CGDataProviderRef provider, uint32_t w, uint32_t h, size_t stride, bool bgra, uint32_t display_id,
             double x, double y, double point_width, double point_height, void *sourceView);
 void sr_capture(void);
 // A free selection obtains no pixels until the user confirms the region.

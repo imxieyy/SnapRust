@@ -47,6 +47,20 @@ cargo run --locked -p snaprust
 - 第二条包含第一条的检查，另外在隐藏窗口上验证状态栏识别命令、工具条点击、标注、撤销、OCR、二维码、长截图入口和长图预览。设置窗口用隔离配置渲染工具栏顺序、全局快捷键、截图编辑和操作速查四页的浅色及深色预览。预览文件保存在 Cargo 的目标目录。运行需要可用的 macOS 图形会话。
 - 第三条构建并验证签名，默认输出到 `dist/SnapRust.app`。可传入其他输出目录。已有同标识应用会被替换，测试版和日常使用版宜分开放置。
 
+### 制作 macOS 安装包
+
+在 Apple 芯片 Mac 上使用 Python 3 和 `dmgbuild`。以下命令在独立环境中安装打包工具，使用与应用相同的版本号生成 DMG。
+
+```sh
+python3 -m venv target/dmg-env
+target/dmg-env/bin/python -m pip install dmgbuild==2.0.0
+DMGBUILD="$PWD/target/dmg-env/bin/dmgbuild" ./scripts/package-dmg.sh
+```
+
+默认输出到 `dist/`，也可给脚本传入其他输出目录。脚本拒绝覆盖同名安装包。它在临时目录构建和签名应用，结束时清理副本。设置 `SNAPRUST_APP` 可以复用已验证的同版本、同构建号的 `SnapRust.app`，发布者需另行核对该文件对应的提交。
+
+打包脚本仅缩小挂载卷图标，保留应用原图标和许可文件。DMG 使用 ULMO 压缩，创建后只读挂载，验证安装链接、应用文件和签名，弹出后输出 SHA-256。发布前请在目标系统验证挂载与拖动安装，记录压缩包大小及安装后的应用大小。
+
 ### 中文输入法回归
 
 离屏检查覆盖焦点请求和文字组合协议。验证真实候选窗时，先让其他应用处于前台，在已授权的 SnapRust 中按 Control + 1 框选，点 T 后点选区内的输入位置。

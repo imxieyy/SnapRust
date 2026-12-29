@@ -4,6 +4,24 @@ use super::*;
 use crate::events::EditorReply;
 
 impl Editor {
+    pub fn fail_preview(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.state = EditorState::Export;
+        Self::preview_error(window, cx);
+    }
+
+    pub fn finish_pending_export(&mut self) {
+        assert!(self.preview_failed && !self.can_close_window());
+        self.state = EditorState::Ready;
+    }
+
+    pub fn check_preview_retry(&self, failed: bool) {
+        assert_eq!(self.preview_failed, failed);
+        assert_eq!(self.can_edit(), !failed);
+        let crop = self.crop.unwrap();
+        assert!(!self.can_share_pin(crop));
+        assert_eq!(self.flattened(crop)[(435, 595)].0, [20, 25, 38, 255]);
+    }
+
     pub fn check_shortcut_strip_selection(&self) {
         let crop = self.crop.expect("selection under the shortcut strip");
         assert_eq!(crop, [69, 1080, 188, 65]);
@@ -15,6 +33,11 @@ impl Editor {
         assert_ne!(crop, self.full());
         assert!(self.can_edit());
         assert_eq!(self.capture.place(crop), [224., 105., 672., 420.]);
+        assert!(self.can_share_pin(crop));
+        self.sample_cover([5, 5, 10, 10]);
+        assert!(!self.can_share_pin(crop));
+        self.action(Action::Undo, window, cx);
+        assert!(self.can_share_pin(crop));
 
         // Only the current window may consume a pending shortcut, once.
         self.await_presentation(Some(Action::Tool(Tool::Rectangle)));
@@ -30,6 +53,7 @@ impl Editor {
         // Shrinking needs no native capture. A later failed expansion must
         // revert to this smaller selection and ignore other sessions.
         let smaller = [425, 211, 950, 600];
+        assert!(!self.can_share_pin(smaller));
         self.crop = Some(smaller);
         self.finish_crop_change();
         assert!(self.can_edit());
@@ -99,9 +123,9 @@ impl Editor {
         });
         self.install_long_image(page.clone().into(), window);
         assert!(!self.annotations.can_redo());
-        assert!(self.can_share_long_pin(self.full()));
+        assert!(self.can_share_pin(self.full()));
         self.sample_cover([20, 70, 80, 50]);
-        assert!(!self.can_share_long_pin(self.full()));
+        assert!(!self.can_share_pin(self.full()));
         assert_eq!(self.flattened(self.full())[(25, 84)].0, [20, 25, 38, 255]);
         self.action(Action::Undo, window, cx);
         let overview = self.scale(window);
@@ -109,7 +133,7 @@ impl Editor {
         assert!(self.scale(window)[1] < overview[1]);
         self.crop = Some([680, 3570, 40, 30]);
         self.finish_crop_change();
-        assert!(!self.can_share_long_pin(self.crop.unwrap()));
+        assert!(!self.can_share_pin(self.crop.unwrap()));
         assert!(self.scroll_unavailable().is_none());
         self.action(Action::Scroll, window, cx);
         assert_eq!(self.scale(window), overview);

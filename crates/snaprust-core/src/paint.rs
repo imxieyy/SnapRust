@@ -56,6 +56,29 @@ pub fn render(
     result
 }
 
+/// Composite a tightly packed BGRA copy for a native pin. A crop must never
+/// share its backing with the excluded pixels. Native text (including color
+/// glyphs) requires the regular RGBA renderer.
+pub fn render_bgra(
+    image: &BgraFrame<impl AsRef<[u8]>>,
+    crop: Rect,
+    marks: &[Mark],
+) -> Option<Vec<u8>> {
+    if marks.iter().any(|mark| mark.tool == Tool::Text) {
+        return None;
+    }
+    let [x, y, width, height] = crop;
+    let bytes = image.packed_bgra_region(crop)?;
+    // Shapes blend channels independently, and mosaic averages them in place.
+    // Swap the ink once per mark instead of converting every source pixel.
+    let mut buffer = RgbaImage::from_raw(width, height, bytes)?;
+    for mark in marks {
+        let [r, g, b] = mark.color;
+        draw_shape(&mut buffer, mark, [x, y], [b, g, r]);
+    }
+    Some(buffer.into_raw())
+}
+
 /// Apply one mark to an opaque image whose top-left pixel is at `origin`.
 /// On opaque pixels RGBA and premultiplied RGBA have identical byte layouts.
 pub fn apply(
@@ -64,6 +87,20 @@ pub fn apply(
     origin: [u32; 2],
     draw_text: impl Fn(&mut RgbaImage, [f32; 2], &Mark),
 ) {
+    if mark.tool == Tool::Text {
+        if let Some(&[x, y]) = mark.points.first()
+            && mark.width.is_finite()
+            && image.width() != 0
+            && image.height() != 0
+        {
+            draw_text(image, [x - origin[0] as f32, y - origin[1] as f32], mark);
+        }
+        return;
+    }
+    draw_shape(image, mark, origin, mark.color);
+}
+
+fn draw_shape(image: &mut RgbaImage, mark: &Mark, origin: [u32; 2], ink: [u8; 3]) {
     let (w, h) = image.dimensions();
     if w == 0 || h == 0 || mark.points.is_empty() || !mark.width.is_finite() {
         return;
@@ -72,15 +109,14 @@ pub fn apply(
     let first = local(mark.points[0]);
     let last = local(mark.points[mark.points.len() - 1]);
     let width = mark.width.max(1.0);
-    let [r, g, b] = mark.color;
+    let [r, g, b] = ink;
     let bounds = || {
         let [x, y] = first;
         let [u, v] = last;
         ShapeRect::from_ltrb(x.min(u), y.min(v), x.max(u), y.max(v))
     };
     let shape = match mark.tool {
-        Tool::Select => return,
-        Tool::Text => return draw_text(image, first, mark),
+        Tool::Select | Tool::Text => return,
         Tool::Brush => brush(mark.points.iter().copied().map(local), first, width),
         Tool::Arrow => arrow(first, last, width),
         Tool::Rectangle => bounds().map(PathBuilder::from_rect).map(Shape::Outline),
@@ -89,7 +125,7 @@ pub fn apply(
             .map(Shape::Outline),
         Tool::Cover | Tool::Mosaic => {
             if let Some(bounds) = bounds() {
-                redact(image, bounds, mark.tool, mark.color, width);
+                redact(image, bounds, mark.tool, ink, width);
             }
             return;
         }
@@ -240,6 +276,41 @@ mod tests {
 
     fn no_text(_: &mut RgbaImage, _: [f32; 2], _: &Mark) {
         panic!("unexpected text mark");
+    }
+
+    #[test]
+    fn native_pin_matches_export_for_offset_crops_padding_and_overlapping_marks() {
+        let stride = 320;
+        let mut bytes = vec![0xab; stride * 60];
+        for y in 0..60 {
+            for x in 0..70 {
+                let offset = y * stride + 4 * x;
+                bytes[offset..offset + 4].copy_from_slice(&[x as u8, 93, y as u8, 255]);
+            }
+        }
+        let frame = BgraFrame::new(bytes, 70, 60, stride)
+            .unwrap()
+            .with_origin([45, 30]);
+        let crop = [51, 38, 56, 49];
+        let marks = [
+            mark(Tool::Rectangle, &[[48., 34.], [104., 79.]]),
+            mark(Tool::Brush, &[[70., 41.], [77., 82.], [108., 58.]]),
+            mark(Tool::Ellipse, &[[99., 72.], [54.5, 33.]]),
+            mark(Tool::Arrow, &[[52., 61.], [96.5, 44.]]),
+            mark(Tool::Mosaic, &[[58., 49.], [109., 91.]]),
+            mark(Tool::Cover, &[[91.2, 76.1], [50.5, 48.4]]),
+        ];
+        for count in 0..=marks.len() {
+            let mut raw = render_bgra(&frame, crop, &marks[..count]).unwrap();
+            assert_eq!(raw.len(), 56 * 49 * 4);
+            for pixel in raw.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+            let expected = render(&frame, crop, &marks[..count], no_text);
+            assert_eq!(raw, expected.into_raw());
+        }
+        assert!(render_bgra(&frame, [44, 38, 56, 49], &marks).is_none());
+        assert!(render_bgra(&frame, crop, &[mark(Tool::Text, &[[52., 40.]])]).is_none());
     }
 
     #[test]

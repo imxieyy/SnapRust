@@ -305,7 +305,7 @@ static NSRect SRPinFrame(NSRect display, double x, double y, double width, doubl
 
 // False leaves the editor untouched. A disconnected display must
 // never redirect the selected pixels to another screen without user intent.
-bool sr_pin(CGDataProviderRef provider, uint32_t w, uint32_t h, bool bgra, uint32_t display_id,
+bool sr_pin(CGDataProviderRef provider, uint32_t w, uint32_t h, size_t stride, bool bgra, uint32_t display_id,
             double x, double y, double point_width, double point_height, void *sourceView) {
     SRPinController *pins = desktop.pins ?: measurementPins;
     if (!pins || !provider || !w || !h) return false;
@@ -318,7 +318,7 @@ bool sr_pin(CGDataProviderRef provider, uint32_t w, uint32_t h, bool bgra, uint3
         }
         if (NSIsEmptyRect(frame)) return false;
     }
-    CGImageRef image = SRCreatePinImage(provider, w, h, bgra);
+    CGImageRef image = SRCreatePinImage(provider, w, h, stride, bgra);
     if (!image) return false;
     // Borrow GPUI's NSView only for this call. The pending focus operation
     // keeps a weak reference to its window, never the borrowed pointer.

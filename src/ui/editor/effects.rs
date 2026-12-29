@@ -7,34 +7,46 @@ use crate::{
     output::{self, Destination, Export},
     platform::{self, DialogKind},
 };
+#[cfg(target_os = "macos")]
+use crate::{frame::FrozenFrame, paint::Rect};
 use gpui::{Context, Window};
 
 impl Editor {
-    // Only a pristine, full long image can bypass the export renderer.
-    // In particular a cropped or covered pixel must never reach the pin.
+    // A region capture may start at a nonzero display pixel. Share only its
+    // exact, unmodified buffer. A smaller crop or any mark needs compositing.
     #[cfg(target_os = "macos")]
-    pub(super) fn can_share_long_pin(&self, crop: crate::paint::Rect) -> bool {
-        self.review.is_some()
-            && crop == self.capture.image.bounds()
-            && self.annotations.marks().is_empty()
+    pub(super) fn can_share_pin(&self, crop: Rect) -> bool {
+        crop == self.capture.image.bounds() && self.annotations.marks().is_empty()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn prepare_pin_frame(&self, crop: Rect) -> Option<FrozenFrame> {
+        let frame = &self.capture.image;
+        if self.can_share_pin(crop) {
+            return Some(frame.clone());
+        }
+        let pixels =
+            snaprust_core::paint::render_bgra(frame.pixels(), crop, self.annotations.marks())?;
+        FrozenFrame::from_bgra(crop[2], crop[3], pixels)
     }
 
     pub(super) fn pin_selection(&mut self, window: &mut Window) {
         let crop = self.selection_or_target();
-        #[cfg(target_os = "macos")]
-        if self.can_share_long_pin(crop) && platform::pin_long_image(&self.capture.image, window) {
-            window.remove_window();
-            return;
-        }
         let placement = self.capture.place(crop);
-        let image = self.flattened(crop);
         // Long images use the same aspect-preserving placement as a local file.
         let display = if self.review.is_some() {
             0
         } else {
             self.capture.display
         };
-        if platform::pin(&image, display, placement, window) {
+        #[cfg(target_os = "macos")]
+        if let Some(frame) = self.prepare_pin_frame(crop)
+            && platform::pin_frame(&frame, display, placement, window)
+        {
+            window.remove_window();
+            return;
+        }
+        if platform::pin(&self.flattened(crop), display, placement, window) {
             window.remove_window();
         } else {
             self.notice = "无法创建贴图，请检查显示器后重试。".into();
@@ -42,6 +54,9 @@ impl Editor {
     }
 
     pub(super) fn export(&mut self, destination: Destination) {
+        if self.preview_failed {
+            return;
+        }
         let image = self.flattened(self.selection_or_target());
         self.state = EditorState::Export;
         self.notice = match destination {
