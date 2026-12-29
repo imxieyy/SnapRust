@@ -5,7 +5,6 @@
 // These indices are also used by the settings list and the launcher.
 typedef NS_ENUM(unsigned, SRShortcutAction) {
     SRCaptureKey,
-    SRClipboardKey,
     SRToggleKey,
     SROCRKey,
     SRAnnotateKey,
@@ -16,7 +15,6 @@ typedef NS_ENUM(unsigned, SRShortcutAction) {
     SRColorKey,
     SRQRKey,
     SRScrollKey,
-    SRHistoryKey,
 };
 
 // An optional suggestion for the settings window. It is never registered
@@ -40,11 +38,8 @@ typedef NS_ENUM(int, SRShortcutStatus) {
 @property (nonatomic, readonly) NSString *captureBackupBinding;
 
 - (instancetype)initWithDefaults:(NSUserDefaults *)defaults;
-- (void)installWithTarget:(id<SRShortcutTarget>)target
-                  capture:(NSMenuItem *)capture
-                clipboard:(NSMenuItem *)clipboard
-               visibility:(NSMenuItem *)visibility
-                  history:(NSMenuItem *)history;
+// Entries with this selector carry their SRShortcutAction in the tag.
+- (void)installWithTarget:(id<SRShortcutTarget>)target menu:(NSMenu *)menu keyAction:(SEL)keyAction;
 // Explicit diagnostics only. Register just Control+1, exclusively or not at all.
 // The controller owns the main-thread callback until uninstall.
 - (BOOL)installCaptureProbe:(void (^)(NSTimeInterval eventTime))callback;

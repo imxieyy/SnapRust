@@ -16,7 +16,6 @@ CGImageRef SRCreatePinImage(CGDataProviderRef provider, uint32_t width, uint32_t
 - (void)invalidate;
 // Main-thread shutdown guard. Ordinary open or hidden pins are not work.
 - (BOOL)hasPendingOperations;
-- (void)pinClipboard;
 - (BOOL)showImage:(CGImageRef)image frame:(NSRect)frame closing:(NSWindow *)source;
 - (void)toggleVisibility;
 - (void)closeAll;

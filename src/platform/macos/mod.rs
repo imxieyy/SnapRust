@@ -83,9 +83,6 @@ pub fn show_launcher(window: &Window) {
 pub fn show_settings() {
     unsafe { ffi::sr_show_settings() }
 }
-pub fn pin_clipboard() {
-    unsafe { ffi::sr_pin_clipboard() }
-}
 pub fn toggle_pins() {
     unsafe { ffi::sr_toggle_pins() }
 }

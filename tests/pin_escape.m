@@ -171,7 +171,9 @@ static void testStaleFocus(void) {
     assert(pin.visible && !pin.keyWindow);
     click(pin);
     assert(pin.keyWindow);
-    TestPanel *pending = newPin(nil);
+    TestPanel *nextEditor = panel();
+    TestPanel *pending = newPin(nextEditor);
+    finishSource(nextEditor);
     pins.simulatedFront = 102;
     drain();
     assert(pending.visible && !pending.keyWindow);
@@ -253,12 +255,8 @@ static void testPinMenuState(void) {
     drain();
 }
 
-// Exercise the real background encode and decode queues with synthetic bytes.
+// Exercise the real background export queue with synthetic pixels.
 // No system pasteboard, toast or visible panel is involved.
-@interface SRPinController (Tests)
-- (void)decodeClipboardImage:(NSData *)data;
-@end
-
 @interface SRPinView (Tests)
 - (void)copyPin:(id)sender;
 - (void)savePin:(id)sender;
@@ -266,7 +264,6 @@ static void testPinMenuState(void) {
 
 @interface SessionProbe : TestController
 @property NSUInteger completions;
-@property BOOL requestedFocus;
 @property(nonatomic, copy) void (^saveResponse)(NSURL *);
 @end
 
@@ -284,12 +281,6 @@ static void testPinMenuState(void) {
 - (void)notify:(NSString *)message {
     assert(NSThread.isMainThread && message.length);
     ++_completions;
-}
-- (BOOL)showImage:(CGImageRef)image frame:(NSRect)frame closing:(NSWindow *)source focus:(BOOL)focus {
-    self.requestedFocus = focus;
-    assert(NSThread.isMainThread && image && CGImageGetWidth(image) == 2 && CGImageGetHeight(image) == 2);
-    ++_completions;
-    return YES;
 }
 @end
 
@@ -338,44 +329,37 @@ static void testPendingSavePanel(void) {
     [probe invalidate];
 }
 
-static void testPendingPinOperations(void) {
+static void testConcurrentPinExports(void) {
     SessionProbe *probe = [SessionProbe new];
     __weak SessionProbe *owner = probe;
     __block BOOL busy = NO;
     probe.onChange = ^(NSUInteger count, BOOL hidden, BOOL inUse) {
         assert(NSThread.isMainThread && !hidden);
-        if (!inUse) assert(count == 0 && owner.completions >= 2);
+        if (!inUse) assert(count == 0 && owner.completions == 2);
         busy = inUse;
     };
     [probe trackPin:panel() closing:nil];
     CGDataProviderRef provider = makeProvider(NULL, 2 * 2 * 4, NULL);
     CGImageRef image = SRCreatePinImage(provider, 2, 2, false);
     CGDataProviderRelease(provider);
-    NSURL *file = [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
-    file = [file URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
-    [probe exportImage:image toURL:file];
+    // Closing the last pin while two exports run must not release the
+    // session or its shared provider after just the first completion.
+    NSURL *temp = [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
+    NSURL *first = [temp URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    NSURL *second = [temp URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    [probe exportImage:image toURL:first];
+    [probe exportImage:image toURL:second];
     CGImageRelease(image);
-    [probe decodeClipboardImage:[@"invalid" dataUsingEncoding:NSUTF8StringEncoding]];
     [probe closeAll];
     assert(busy && probe.hasPendingOperations && !probe.completions);
     for (int i = 0; i < 100 && busy; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
-    NSData *encoded = [NSData dataWithContentsOfURL:file];
-    assert([NSFileManager.defaultManager removeItemAtURL:file error:nil]);
-    assert(encoded.length && !busy && probe.completions == 2);
-    [probe decodeClipboardImage:encoded];
-    assert(busy && probe.hasPendingOperations);
-    for (int i = 0; i < 100 && busy; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
-    assert(!busy && !probe.hasPendingOperations && probe.completions == 3 && probe.requestedFocus);
-
-    // The main queue cannot receive the decode until the test pumps it.
-    [probe decodeClipboardImage:encoded];
-    ++probe.simulatedFront;
-    for (int i = 0; i < 100 && busy; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
-    assert(!busy && probe.completions == 4 && !probe.requestedFocus);
-    [probe decodeClipboardImage:encoded];
-    [probe closeAll];
-    for (int i = 0; i < 100 && busy; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
-    assert(!busy && probe.completions == 5 && !probe.requestedFocus);
+    assert(!busy && !probe.hasPendingOperations && probe.completions == 2);
+    for (NSURL *file in @[first, second]) {
+        NSData *png = [NSData dataWithContentsOfURL:file];
+        assert([NSFileManager.defaultManager removeItemAtURL:file error:nil]);
+        NSBitmapImageRep *decoded = [NSBitmapImageRep imageRepWithData:png];
+        assert(decoded.pixelsWide == 2 && decoded.pixelsHigh == 2);
+    }
     [probe invalidate];
 }
 
@@ -467,7 +451,7 @@ static void testFocusGuards(void) {
     assert(!toast.canBecomeKeyWindow && !toast.canBecomeMainWindow);
     TestPanel *editor = panel();
     editor.level = NSPopUpMenuWindowLevel;
-    TestPanel *pin = newPin(nil); // Clipboard decode finishes while editing.
+    TestPanel *pin = newPin(nil); // Another editor is already visible.
     drain();
     assert(!pin.keyWindow);
     finishSource(editor);
@@ -508,7 +492,7 @@ int main(void) {
         testLongPinSource();
         testPinMenuState();
         testPendingSavePanel();
-        testPendingPinOperations();
+        testConcurrentPinExports();
         testHoverTools();
         testSourceHandoff(NSPopUpMenuWindowLevel);
         testSourceHandoff(NSNormalWindowLevel);

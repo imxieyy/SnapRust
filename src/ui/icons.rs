@@ -8,7 +8,7 @@ macro_rules! icons {
     ($($name:ident => $drawing:literal),+ $(,)?) => {
         #[cfg_attr(
             all(windows, not(test)),
-            expect(dead_code, reason = "The launcher and history are macOS-only for now")
+            expect(dead_code, reason = "The launcher is macOS-only")
         )]
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Icon { $($name),+ }
@@ -66,13 +66,9 @@ icons! {
                           M5 17V19.5Q5 21.5 7 21.5H17Q19 21.5 19 19.5V17
                           M12 6.5V17.5 M9 9.5L12 6.5L15 9.5 M9 14.5L12 17.5L15 14.5"/>"#,
 
-    // Launcher, navigation and history.
-    PinClipboard => r#"<rect x="7.5" y="2.5" width="8" height="4" rx="1.5"/>
-                       <path d="M7.5 4.5H5Q3.5 4.5 3.5 6.5V19Q3.5 21 5.5 21H8 M15.5 4.5H17.5Q19 4.5 19 6.5V8
-                                M17 10L21 14 M17.8 10.8L14 14.6L11.5 15L16 19.5L16.4 17L20.2 13.2 M13.75 17.25L10 21"/>"#,
+    // Launcher and window controls.
     TogglePins => r#"<rect x="7.5" y="8" width="14.5" height="12" rx="2.5"/>
                      <path d="M4.5 15.5Q2 15.5 2 13V6.5Q2 4 4.5 4H14Q16.5 4 16.5 5.5"/>"#,
-    History => r#"<circle cx="12" cy="12" r="9.5"/><path d="M12 6.5V12L16 14.5"/>"#,
     Settings => r#"<path d="M10.5 2H13.5L14 4.5L16 5.3L18.1 4L20 5.9L18.7 8L19.5 10L22 10.5V13.5
                             L19.5 14L18.7 16L20 18.1L18.1 20L16 18.7L14 19.5L13.5 22H10.5L10 19.5
                             L8 18.7L5.9 20L4 18.1L5.3 16L4.5 14L2 13.5V10.5L4.5 10L5.3 8L4 5.9
@@ -83,15 +79,6 @@ icons! {
     More => r#"<g fill="black" stroke="none"><circle cx="4.5" cy="12" r="1.5"/>
                <circle cx="12" cy="12" r="1.5"/><circle cx="19.5" cy="12" r="1.5"/></g>"#,
     Close => r#"<path d="M5 5L19 19 M19 5L5 19"/>"#,
-    Practice => r#"<rect x="2" y="4" width="20" height="16" rx="2.5"/>
-                    <circle cx="8" cy="9" r="1.5"/><path d="M3 18L8 13L11 16L16 10.5L22 16.5"/>"#,
-    EmptyHistory => r#"<rect x="6" y="7" width="16" height="14" rx="2.5"/>
-                       <path d="M3 16Q2 15.5 2 14V5Q2 3 4 3H16Q17.5 3 18 4 M6 18L10 14L13 17L17 13L22 18"/>
-                       <circle cx="11" cy="11" r="1"/>"#,
-    ClearHistory => r#"<path d="M3 6H21 M9 6V3H15V6 M5 6L6 19Q6 21 8 21H16Q18 21 18 19L19 6
-                                M10 10V17 M14 10V17"/>"#,
-    Back => r#"<path d="M15.5 4L7.5 12L15.5 20"/>"#,
-
     // Selection and editing. Filled cells distinguish the two masking tools.
     Move => r#"<path d="M4 2.5L20.5 13L13.7 14.2L18 20L14.7 22L10.5 16L6 21Z"/>"#,
     Rectangle => r#"<rect x="2.5" y="4.5" width="19" height="15" rx="2.5"/>"#,

@@ -138,13 +138,7 @@ pub(crate) fn run(cx: &mut App) {
                 Event::Frame(request) => host.frame(request, cx).await,
                 Event::Captured(shot) => host.finish(shot, cx).await,
                 Event::Editor { session, reply } => host.route(session, reply, cx),
-                Event::Remember(image) => windows::remember(image),
                 Event::PinExported(token, result) => windows::pin::complete(token, result),
-                Event::Pin(image) => {
-                    if !windows::pin::open_image(image) {
-                        platform::message("无法创建贴图，请检查显示器后重试。");
-                    }
-                }
                 Event::ShowResult(session, kind, text) => {
                     if session == host.session && current(cx).is_some() {
                         windows::show_result(kind, &text);
@@ -152,8 +146,8 @@ pub(crate) fn run(cx: &mut App) {
                     }
                 }
             }
-            // Never expire an active or hidden pin, a pending capture, a
-            // result dialog or opt-in history. Each event cancels the timer.
+            // Never expire an active or hidden pin, a pending capture or a
+            // result dialog. Each event cancels the timer.
             if !host.one_shot && events.is_empty() && host.can_release(cx) {
                 if host.detached {
                     cx.update(|cx| cx.quit());
@@ -195,10 +189,7 @@ struct Host {
 
 impl Host {
     fn can_release(&self, cx: &AsyncApp) -> bool {
-        matches!(self.request, ScreenRequest::Idle)
-            && !windows::pin::any()
-            && !Tray::history_enabled()
-            && current(cx).is_none()
+        matches!(self.request, ScreenRequest::Idle) && !windows::pin::any() && current(cx).is_none()
     }
 
     fn route(&mut self, session: SessionId, reply: EditorReply, cx: &mut AsyncApp) {
@@ -233,16 +224,6 @@ impl Host {
             }
             Shortcut(Global::TogglePins) => windows::pin::toggle_all(),
             ClosePins => windows::pin::close_all(),
-            Shortcut(Global::PinClipboard) => {
-                let result = cx
-                    .background_executor()
-                    .spawn(async { windows::read_image() })
-                    .await;
-                match result {
-                    Ok(image) => events::send(Event::Pin(image)),
-                    Err(reason) => platform::message(reason),
-                }
-            }
             Settings if self.detached => {
                 windows::show_settings();
                 refresh_bindings(cx);
@@ -256,8 +237,6 @@ impl Host {
                     close_lost(editor, cx);
                 }
             }
-            // History must not supersede an in-flight standalone OCR result.
-            Shortcut(Global::History) if !matches!(self.request, ScreenRequest::Idle) => {}
             Select | Shortcut(_) | Open if !self.prepare_request(cx) => {}
             Open => {
                 self.open_file(None, cx).await;
@@ -272,7 +251,6 @@ impl Host {
             Shortcut(Global::Color) => self.begin_capture(StartMode::Color),
             Shortcut(Global::Qr) => self.begin_capture(StartMode::Qr),
             Shortcut(Global::Scroll) => self.begin_capture(StartMode::Scroll),
-            Shortcut(Global::History) => windows::show_history(),
         }
     }
 
@@ -517,7 +495,7 @@ mod tests {
                         // The direct command must have finished without a
                         // second click, using only the injected region.
                         assert!(current(cx).is_none());
-                        assert!(windows::pin::confirm_live_paint());
+                        assert!(windows::pin::painted_image().as_deref() == Some(&sample));
                         assert!(windows::pin::focused());
                         windows::pin::close_all();
                         assert!(!windows::pin::any());

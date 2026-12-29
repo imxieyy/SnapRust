@@ -323,9 +323,6 @@ async fn round(cx: &mut AsyncApp, events: &Events, session: u64, text_only: bool
         "round={session} pin_submit_us={}",
         pin_submitted.as_micros()
     );
-    if !matches!(events.try_recv(), Ok(Event::Remember(_))) {
-        return Err("pin_failed");
-    }
     wait_for(cx, "pin_draw", |_| Ok(platform::measure_pin_visible())).await?;
     let drawn = pin.elapsed();
     println!(

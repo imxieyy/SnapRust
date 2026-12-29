@@ -18,7 +18,7 @@ mod text;
 pub(crate) use text::commit_test_line;
 mod tray;
 pub(crate) use clipboard::{
-    Export, clipboard_version, copy_text, copy_text_at, encode, finish_export, read_image,
+    Export, clipboard_version, copy_text, copy_text_at, encode, finish_export,
 };
 #[cfg(test)]
 pub(crate) use dialogs::show_live_result;
@@ -29,7 +29,7 @@ pub(crate) use picker::cancel as cancel_picker;
 pub(crate) use screen::check_live_document;
 use screen::picked;
 pub(crate) use screen::{FrameRequest, Monitor};
-pub(crate) use tray::{Tray, remember, show_history};
+pub(crate) use tray::Tray;
 
 use super::{DialogKind, EditorServices};
 use crate::events::{self, DialogResult, EditorReply, SessionId};

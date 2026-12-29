@@ -18,8 +18,8 @@ static NSRect SRImageRect(NSRect frame) {
     return NSOffsetRect(frame, -NSMinX(panel), -NSMinY(panel));
 }
 
-// A delayed clipboard paste must not take Esc from a fullscreen editor,
-// a text or OCR sheet, or the native save panel on another display.
+// A pending focus handoff must not take Esc from an editor, OCR sheet or
+// native save panel on another display.
 static BOOL SRPinFocusBlocked(void) {
     if (NSApp.modalWindow) return YES;
     for (NSWindow *window in NSApp.windows) {

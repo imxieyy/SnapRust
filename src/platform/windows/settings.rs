@@ -351,7 +351,7 @@ mod tests {
         bindings::set(0, "r").unwrap();
         bindings::set(bindings::COUNT - 1, "").unwrap();
         let line = snapshot();
-        assert!(line.starts_with("ctrl-alt-f11,ctrl-alt-1,ctrl-alt-h,"));
+        assert!(line.starts_with("ctrl-alt-f11,ctrl-alt-h,"));
         assert_eq!(line.split(',').nth(GLOBAL_COUNT), Some("r"));
         assert!(line.ends_with(','));
         assert!(!line.contains("ignore-me"));
@@ -417,15 +417,15 @@ mod tests {
     fn session_distinguishes_missing_registration_and_explicit_clear() {
         let mut fields: Vec<_> = snapshot().split(',').map(str::to_owned).collect();
         fields[0] = "!ctrl-1".to_owned();
-        fields[1].clear();
+        fields[Global::TogglePins as usize].clear();
         fields[Global::Scroll as usize] = "ctrl-alt-l".to_owned();
         let line = fields.join(",");
         reload(&line);
         assert!(!available(0));
-        assert!(available(1));
+        assert!(available(Global::TogglePins as usize));
         assert_eq!(snapshot(), line);
         assert!(apply(GLOBAL_COUNT, "Ctrl+Alt+L", false).is_err());
-        fields[1] = "ctrl-alt-l".into();
+        fields[Global::TogglePins as usize] = "ctrl-alt-l".into();
         assert!(parse_snapshot(&fields.join(",")).is_none());
         VALUES.take();
         UNAVAILABLE.set(0);

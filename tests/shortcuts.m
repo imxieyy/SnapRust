@@ -19,6 +19,7 @@
 @property (copy) NSString *chord;
 @end
 @implementation Receiver
+- (void)menuKey:(NSMenuItem *)sender { self.action = (SRShortcutAction)sender.tag; }
 - (void)invokeKey:(SRShortcutAction)action chord:(NSString *)chord {
     self.action = action;
     self.chord = chord;
@@ -118,17 +119,30 @@ static OSStatus trigger(EventHotKeyID key) {
     return result;
 }
 
-static NSMenuItem *capture;
+static NSMenuItem *capture, *full, *ocr, *qr;
 static Receiver *receiver;
 static MemoryDefaults *defaults;
 
 static SRShortcuts *start(void) {
     SRShortcuts *keys = [[SRShortcuts alloc] initWithDefaults:(NSUserDefaults *)defaults];
-    capture = [NSMenuItem new];
     receiver = [Receiver new];
-    [keys installWithTarget:receiver capture:capture clipboard:[NSMenuItem new]
-                 visibility:[NSMenuItem new] history:[NSMenuItem new]];
-    assert(keys.actionTitles.count == 13);
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Test"];
+    menu.autoenablesItems = NO;
+    for (NSNumber *index in @[@(SRCaptureKey), @(SRFullKey), @(SROCRKey), @(SRQRKey), @(SRToggleKey)]) {
+        NSMenuItem *item = [menu addItemWithTitle:keys.actionTitles[index.unsignedIntegerValue]
+                                           action:@selector(menuKey:) keyEquivalent:@""];
+        item.target = receiver;
+        item.tag = index.integerValue;
+    }
+    capture = [menu itemWithTag:SRCaptureKey];
+    full = [menu itemWithTag:SRFullKey];
+    ocr = [menu itemWithTag:SROCRKey];
+    qr = [menu itemWithTag:SRQRKey];
+    // Non-key commands also have integer tags, sometimes the same values.
+    NSMenuItem *other = [menu addItemWithTitle:@"Other" action:NULL keyEquivalent:@""];
+    other.tag = SRCaptureKey;
+    [keys installWithTarget:receiver menu:menu keyAction:@selector(menuKey:)];
+    assert(keys.actionTitles.count == 11 && !other.keyEquivalent.length);
     return keys;
 }
 
@@ -168,9 +182,10 @@ static void testKeyNames(void) {
 static void testAssignments(void) {
     SRShortcuts *keys = start();
     assert(!defaults.saved && [[keys activeBindingAtIndex:0] isEqual:@"ctrl-1"]);
-    assert([[keys activeBindingAtIndex:1] isEqual:@"shift-cmd-1"]);
-    assert([[keys activeBindingAtIndex:2] isEqual:@"ctrl-alt-h"]);
-    for (unsigned index = SROCRKey; index <= SRHistoryKey; ++index) {
+    assert([[keys activeBindingAtIndex:SRToggleKey] isEqual:@"ctrl-alt-h"]);
+    assert(!registration(@"shift-cmd-1").id && !registration(@"ctrl-alt-1").id);
+    assert(ocr.enabled && qr.enabled && !ocr.keyEquivalent.length && !qr.keyEquivalent.length);
+    for (unsigned index = SROCRKey; index <= SRScrollKey; ++index) {
         assert(![keys bindingAtIndex:index].length);
         NSString *chord = [NSString stringWithFormat:@"f%u", index - SROCRKey + 1];
         assert([keys setBinding:chord atIndex:index error:NULL]);
@@ -185,7 +200,7 @@ static void testAssignments(void) {
     editorKey = @"cmd-s";
     occupiedKey = @"ctrl-k";
     systemKey = @"alt-3";
-    for (NSString *bad in @[@"cmd-s", @"ctrl-k", @"alt-3", @"shift-cmd-1", @"f3", @"r",
+    for (NSString *bad in @[@"cmd-s", @"ctrl-k", @"alt-3", @"ctrl-alt-h", @"f3", @"r",
                             @"cmd-w", @"cmd-y", @"cmd-a", @"cmd-q", @"cmd-tab",
                             @"cmd-h", @"cmd-m", @"cmd-x", @"cmd-v", @"ctrl-cmd-q"]) {
         NSString *error = nil;
@@ -193,13 +208,13 @@ static void testAssignments(void) {
         assert([defaults.saved isEqual:saved]);
         assert(trigger(registration(@"alt-cmd-z")) == noErr && receiver.action == SRCaptureKey);
     }
-    assert([keys setBinding:@"" atIndex:1 error:NULL]);
-    assert(!registration(@"shift-cmd-1").id);
+    assert([keys setBinding:@"" atIndex:SRToggleKey error:NULL]);
+    assert(!registration(@"ctrl-alt-h").id);
     stop(keys);
     keys = start();
     assert([[keys activeBindingAtIndex:0] isEqual:@"alt-cmd-z"]);
-    assert(![keys bindingAtIndex:1].length && ![keys activeBindingAtIndex:1].length);
-    assert(trigger(registration(@"f10")) == noErr && receiver.action == SRHistoryKey);
+    assert(![keys bindingAtIndex:SRToggleKey].length && ![keys activeBindingAtIndex:SRToggleKey].length);
+    assert(trigger(registration(@"f9")) == noErr && receiver.action == SRScrollKey);
     NSDictionary *beforeReset = defaults.saved;
     rejectRelease = registration(@"f1").id;
     assert(rejectRelease && ![keys restoreDefaults]);
@@ -209,18 +224,18 @@ static void testAssignments(void) {
     rejectRelease = 0;
     assert([keys restoreDefaults]);
     assert(!defaults.saved && [capture.keyEquivalent isEqual:@"1"]);
-    assert(!registration(@"f10").id && registration(@"shift-cmd-1").id);
+    assert(!registration(@"f9").id && registration(@"ctrl-alt-h").id);
     stop(keys);
     systemKey = editorKey = occupiedKey = nil;
 }
 
 static void testOptionalRecommendations(void) {
-    NSArray *titles = @[@"自由截图", @"剪贴板贴图", @"隐藏或恢复贴图", @"OCR 识别文字",
+    NSArray *titles = @[@"自由截图", @"隐藏或恢复贴图", @"OCR 识别文字",
                         @"文字标注", @"截图贴图", @"截图保存", @"截图复制", @"全屏截图",
-                        @"屏幕取色", @"读取二维码", @"长截图", @"截图历史"];
-    NSArray *suggestions = @[@"", @"", @"", @"ctrl-alt-o", @"ctrl-alt-t", @"ctrl-alt-p",
+                        @"屏幕取色", @"读取二维码", @"长截图"];
+    NSArray *suggestions = @[@"", @"", @"ctrl-alt-o", @"ctrl-alt-t", @"ctrl-alt-p",
                              @"ctrl-alt-s", @"ctrl-alt-c", @"ctrl-shift-1", @"ctrl-alt-i",
-                             @"ctrl-alt-q", @"ctrl-alt-l", @"ctrl-alt-r"];
+                             @"ctrl-alt-q", @"ctrl-alt-l"];
     SRShortcuts *keys = start();
     assert([keys.actionTitles isEqual:titles]);
     assert(!SRRecommendedChord((SRShortcutAction)UINT_MAX).length);
@@ -233,31 +248,31 @@ static void testOptionalRecommendations(void) {
         assert([keys setBinding:chord atIndex:i error:NULL]);
         assert(trigger(registration(chord)) == noErr && receiver.action == i);
     }
-    assert(defaults.saved.count == 10);
+    assert(defaults.saved.count == 9);
     stop(keys);
     keys = start();
     SRShortcuts *mirror = [[SRShortcuts alloc] initWithDefaults:nil];
     assert([mirror applySnapshot:keys.snapshot]);
-    for (unsigned i = SROCRKey; i <= SRHistoryKey; ++i) {
+    for (unsigned i = SROCRKey; i <= SRScrollKey; ++i) {
         assert([[mirror activeBindingAtIndex:i] isEqual:suggestions[i]]);
         assert(trigger(registration(suggestions[i])) == noErr && receiver.action == i);
     }
     assert([keys restoreDefaults]);
     assert(!defaults.saved);
-    for (unsigned i = SROCRKey; i <= SRHistoryKey; ++i) {
+    for (unsigned i = SROCRKey; i <= SRScrollKey; ++i) {
         assert(![keys bindingAtIndex:i].length && !registration(suggestions[i]).id);
     }
     stop(keys);
 }
 
 static void testOptionalKeyConflicts(void) {
-    defaults.saved = @{@"history": @"ctrl-alt-p", @"ocr": @"ctrl-alt-2", @"scroll": @"f9"};
+    defaults.saved = @{@"qr": @"ctrl-alt-p", @"ocr": @"ctrl-alt-2", @"scroll": @"f9"};
     systemKey = @"ctrl-1";
     SRShortcuts *keys = start();
     assert([keys statusAtIndex:SRCaptureKey] == SRShortcutUnavailable);
     assert(trigger(registration(@"ctrl-alt-2")) == noErr && receiver.action == SROCRKey);
     assert(![keys setBinding:SRRecommendedChord(SRPinKey) atIndex:SRPinKey error:NULL]);
-    assert(trigger(registration(@"ctrl-alt-p")) == noErr && receiver.action == SRHistoryKey);
+    assert(trigger(registration(@"ctrl-alt-p")) == noErr && receiver.action == SRQRKey);
 
     NSDictionary *before = defaults.saved;
     NSString *chord = SRRecommendedChord(SRScrollKey);
@@ -295,15 +310,44 @@ static void testStandardEditingKeys(void) {
 }
 
 static void testInvalidPreferences(void) {
-    defaults.saved = @{@"capture": @"cmd-q", @"clipboard": @13, @"ocr": @"ctrl-esc",
-                       @"save": @"cmd-y", @"history": @"shift-cmd-x"};
+    defaults.saved = @{@"capture": @"cmd-q", @"toggle": @13, @"ocr": @"ctrl-esc",
+                       @"save": @"cmd-y", @"qr": @"shift-cmd-x"};
     SRShortcuts *keys = start();
     assert(!registration(@"cmd-q").id && !registration(@"cmd-y").id);
     assert(![keys activeBindingAtIndex:SROCRKey].length);
-    assert([[keys activeBindingAtIndex:SRClipboardKey] isEqual:@"shift-cmd-1"]);
-    assert(trigger(registration(@"shift-cmd-x")) == noErr && receiver.action == SRHistoryKey);
+    assert([[keys activeBindingAtIndex:SRToggleKey] isEqual:@"ctrl-alt-h"]);
+    assert(trigger(registration(@"shift-cmd-x")) == noErr && receiver.action == SRQRKey);
     assert(![keys setBinding:@"f5" atIndex:NSUIntegerMax error:NULL]);
     [keys restoreDefaults];
+    stop(keys);
+}
+
+static void testRecognitionItemsAndRetiredKeys(void) {
+    // Existing overrides are stored by name, not by the old row position.
+    defaults.saved = @{@"clipboard": @"ctrl-alt-o", @"history": @"ctrl-alt-q",
+                       @"ocr": @"ctrl-alt-o", @"qr": @"ctrl-alt-q"};
+    occupiedKey = @"ctrl-alt-q";
+    SRShortcuts *keys = start();
+    assert(full.enabled && !full.keyEquivalent.length);
+    assert([keys setBinding:SRRecommendedChord(SRFullKey) atIndex:SRFullKey error:NULL]);
+    assert([full.keyEquivalent isEqual:@"1"]);
+    assert(full.keyEquivalentModifierMask == (NSEventModifierFlagControl | NSEventModifierFlagShift));
+    assert([keys setBinding:@"" atIndex:SRFullKey error:NULL]);
+    assert(full.enabled && !full.keyEquivalent.length);
+    assert(ocr.enabled && qr.enabled);
+    assert([ocr.keyEquivalent isEqual:@"o"] && !qr.keyEquivalent.length);
+    assert(ocr.keyEquivalentModifierMask == (NSEventModifierFlagControl | NSEventModifierFlagOption));
+    assert([keys statusAtIndex:SRQRKey] == SRShortcutUnavailable);
+    occupiedKey = nil;
+    assert([keys setBinding:@"ctrl-alt-q" atIndex:SRQRKey error:NULL]);
+    assert([qr.keyEquivalent isEqual:@"q"] && !qr.toolTip.length);
+    assert([keys setBinding:@"ctrl-9" atIndex:SROCRKey error:NULL]);
+    assert([ocr.keyEquivalent isEqual:@"9"] && ocr.keyEquivalentModifierMask == NSEventModifierFlagControl);
+    assert(!defaults.saved[@"clipboard"] && !defaults.saved[@"history"]);
+    assert([keys setBinding:@"" atIndex:SROCRKey error:NULL]);
+    assert(ocr.enabled && !ocr.keyEquivalent.length && qr.enabled && [qr.keyEquivalent isEqual:@"q"]);
+    assert([keys restoreDefaults]);
+    assert(ocr.enabled && qr.enabled && !qr.keyEquivalent.length && !ocr.keyEquivalent.length);
     stop(keys);
 }
 
@@ -377,16 +421,16 @@ static void testSessionSnapshot(void) {
     occupiedKey = @"ctrl-1";
     mayShare = YES;
     assert([resident retryCapture] == SRShortcutShared);
-    assert([resident setBinding:@"" atIndex:SRClipboardKey error:NULL]);
-    assert([resident setBinding:@"ctrl-alt-shift-cmd-f19" atIndex:SRHistoryKey error:NULL]);
+    assert([resident setBinding:@"" atIndex:SRToggleKey error:NULL]);
+    assert([resident setBinding:@"ctrl-alt-shift-cmd-f19" atIndex:SRScrollKey error:NULL]);
     NSString *snapshot = resident.snapshot;
     assert(snapshot.length && snapshot.length < 1024);
     assert([session applySnapshot:snapshot]);
     assert([session statusAtIndex:SRCaptureKey] == SRShortcutShared);
     assert([session.captureBackupBinding isEqual:@"ctrl-alt-2"]);
-    assert(![session activeBindingAtIndex:SRClipboardKey].length);
-    assert([session statusAtIndex:SRClipboardKey] == SRShortcutUnavailable);
-    assert([[session activeBindingAtIndex:SRHistoryKey] isEqual:@"ctrl-alt-shift-cmd-f19"]);
+    assert(![session activeBindingAtIndex:SRToggleKey].length);
+    assert([session statusAtIndex:SRToggleKey] == SRShortcutUnavailable);
+    assert([[session activeBindingAtIndex:SRScrollKey] isEqual:@"ctrl-alt-shift-cmd-f19"]);
 
     // A partial, malformed or misdirected update cannot overwrite live keys.
     assert(![resident applySnapshot:snapshot]);
@@ -409,6 +453,7 @@ int main(void) {
         testOptionalKeyConflicts();
         testStandardEditingKeys();
         testInvalidPreferences();
+        testRecognitionItemsAndRetiredKeys();
         testBackupAndSharing();
         testCaptureProbe();
         testSessionSnapshot();

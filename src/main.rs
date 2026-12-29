@@ -14,8 +14,6 @@ mod output;
 mod paint;
 mod platform;
 mod ui;
-#[cfg(target_os = "macos")]
-use snaprust_core::history;
 use snaprust_core::selection;
 
 fn main() {

@@ -1,5 +1,5 @@
 //! The resident process keeps the hotkey and notification icon. One on-demand
-//! UI process owns editors, dialogs, pins and optional history. The inherited
+//! UI process owns editors, dialogs and pins. The inherited
 //! anonymous pipes carry commands and shortcut bindings, never screenshot,
 //! clipboard or OCR data. There is no listener available to other programs.
 use super::{Global, Tray, message, settings, show_settings};
@@ -33,7 +33,6 @@ pub(crate) enum Signal {
     Idle = b'I',
     Settings = b'K',
     Retry = b'T',
-    PinClipboard = b'v',
     TogglePins = b'h',
     Ocr = b'o',
     AnnotateText = b't',
@@ -44,13 +43,12 @@ pub(crate) enum Signal {
     Color = b'i',
     Qr = b'q',
     Scroll = b'l',
-    History = b'r',
     // Local events only.
     Disconnected = 0xfe,
     Closed,
 }
 
-// The first 13 entries share the settings order. Keep the existing S byte
+// The leading shortcut entries share the settings order. Keep the existing S byte
 // for free selection and all session control messages outside this range.
 impl Signal {
     pub(crate) fn shortcut(self) -> Option<Global> {
@@ -67,7 +65,6 @@ impl Signal {
 
 const COMMANDS: &[Signal] = &[
     Signal::Select,
-    Signal::PinClipboard,
     Signal::TogglePins,
     Signal::Ocr,
     Signal::AnnotateText,
@@ -78,7 +75,6 @@ const COMMANDS: &[Signal] = &[
     Signal::Color,
     Signal::Qr,
     Signal::Scroll,
-    Signal::History,
     Signal::Menu,
     Signal::MenuNoKey,
     Signal::Reload,
@@ -340,6 +336,8 @@ mod tests {
     fn pipes_reject_local_events_wrong_direction_and_truncated_frames() {
         for bytes in [
             b"I".as_slice(),
+            b"v", // Retired shortcut bytes must never trigger another command.
+            b"r",
             b"A",
             b"R\x00\x00",
             b"R\x00\x04",

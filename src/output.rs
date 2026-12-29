@@ -15,6 +15,6 @@ pub fn start(session: SessionId, image: Picture, destination: Destination) {
     crate::platform::session::DesktopEvent::ExportStarted.send();
     std::thread::spawn(move || {
         let result = encode(&image, destination);
-        events::reply(session, EditorReply::Exported { image, result });
+        events::reply(session, EditorReply::Exported(result));
     });
 }

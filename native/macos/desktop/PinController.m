@@ -11,8 +11,8 @@ static NSRect SRCenteredRect(NSSize size, NSScreen *screen) {
                       round(NSMidY(bounds) - size.height / 2), size.width, size.height);
 }
 
-// Clipboard and history images do not have a source display. Center at native
-// pixel size and shrink only for a result larger than 80% of the visible frame.
+// Fit a long capture on the editor's display, keeping its original pixels
+// available for copying and saving.
 static NSRect SRFittedFrame(CGImageRef image, NSRect available, CGFloat backing) {
     if (NSIsEmptyRect(available) || backing <= 0) return NSZeroRect;
     CGFloat w = CGImageGetWidth(image), h = CGImageGetHeight(image);
@@ -44,7 +44,6 @@ static NSData *SRPNGData(CGImageRef image) {
     __weak NSWindow *_closingSource;
     __weak NSWindow *_pendingFocus;
     pid_t _pendingFront;
-    NSUInteger _focusGeneration;
     NSPanel *_toast;
     NSUInteger _copySerial;
     NSUInteger _pendingOperations;
@@ -66,7 +65,7 @@ static NSData *SRPNGData(CGImageRef image) {
     _onChange = nil;
     [_toast close];
     [self closeAll];
-    // Ignore clipboard and export completions already queued during shutdown.
+    // Ignore export completions already queued during shutdown.
     _pins = nil;
 }
 
@@ -144,46 +143,10 @@ static NSData *SRPNGData(CGImageRef image) {
     });
 }
 
-// Read only image representations in response to the explicit paste-and-pin action.
-- (void)pinClipboard {
-    NSPasteboard *board = NSPasteboard.generalPasteboard;
-    NSString *type = [board availableTypeFromArray:@[NSPasteboardTypePNG, NSPasteboardTypeTIFF,
-                                                      UTTypeJPEG.identifier, UTTypeHEIC.identifier]];
-    NSData *data = type ? [board dataForType:type] : nil;
-    if (!data.length) {
-        [self notify:@"剪贴板没有图片，请先复制一张图片"];
-        return;
-    }
-    [self decodeClipboardImage:data];
-}
-
 // Nonactivating panels can be key even when a different app is frontmost.
 // Compare identities across the handoff instead of requiring SnapRust to be active.
 - (pid_t)frontmostPID {
     return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
-}
-
-- (void)decodeClipboardImage:(NSData *)data {
-    [self cancelPendingFocus];
-    NSUInteger generation = _focusGeneration;
-    pid_t front = self.frontmostPID;
-    [self beginOperation];
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
-        NSDictionary *options = @{(__bridge NSString *)kCGImageSourceShouldCacheImmediately: @YES};
-        CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0,
-                                          (__bridge CFDictionaryRef)options) : NULL;
-        if (source) CFRelease(source);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            // Still display a delayed image, but leave a newer focus choice alone.
-            BOOL focus = generation == self->_focusGeneration && front == self.frontmostPID;
-            if (self->_pins && (!image || ![self showImage:image frame:NSZeroRect closing:nil focus:focus])) {
-                [self notify:@"图片无法贴到桌面，请检查显示器或更换图片重试"];
-            }
-            if (image) CGImageRelease(image);
-            [self finishOperation];
-        });
-    });
 }
 
 - (void)stopObservingSource {
@@ -195,7 +158,6 @@ static NSData *SRPNGData(CGImageRef image) {
 }
 
 - (void)cancelPendingFocus {
-    ++_focusGeneration;
     [self stopObservingSource];
     _pendingFocus = nil;
 }
@@ -227,35 +189,26 @@ static NSData *SRPNGData(CGImageRef image) {
 }
 
 - (void)trackPin:(NSWindow *)panel closing:(NSWindow *)source {
-    [self trackPin:panel closing:source focus:YES];
-}
-
-- (void)trackPin:(NSWindow *)panel closing:(NSWindow *)source focus:(BOOL)focus {
     [_pins addObject:panel];
     [self pinsChanged];
-    if (!focus) return;
     [self cancelPendingFocus];
     _pendingFocus = panel;
     _pendingFront = self.frontmostPID;
     // GPUI removes its window only after sr_pin returns and schedules native
     // close on the foreground executor. A single dispatch before close races
-    // AppKit's key-window restoration. Wait for this particular editor/history.
+    // AppKit's key-window restoration. Wait for this particular editor.
     if (source.visible) {
         [SRAnnotationFocus transferFromEditor:source toPin:panel];
         _closingSource = source;
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sourceWillClose:)
             name:NSWindowWillCloseNotification object:source];
     } else {
-        // Clipboard pins have no closing GPUI source.
+        // A hidden or already closed editor has no focus to hand off.
         [self deferPinFocus];
     }
 }
 
 - (BOOL)showImage:(CGImageRef)image frame:(NSRect)frame closing:(NSWindow *)source {
-    return [self showImage:image frame:frame closing:source focus:YES];
-}
-
-- (BOOL)showImage:(CGImageRef)image frame:(NSRect)frame closing:(NSWindow *)source focus:(BOOL)focus {
     if (!image || !_pins) return NO;
     if (NSIsEmptyRect(frame)) {
         // A fitted long image belongs on its editor's display even if the
@@ -276,7 +229,7 @@ static NSData *SRPNGData(CGImageRef image) {
         [panel close];
         return NO;
     }
-    [self trackPin:panel closing:source focus:focus];
+    [self trackPin:panel closing:source];
     return YES;
 }
 

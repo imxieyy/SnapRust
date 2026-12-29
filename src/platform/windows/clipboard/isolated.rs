@@ -1,6 +1,6 @@
 //! Clipboard tests confined to a private noninteractive window station.
 //! A separate desktop alone would still share the user's clipboard.
-use super::{bitmap, clipboard_version, copy_text, read_image, unicode_text};
+use super::{bitmap, clipboard_version, copy_text, unicode_text};
 use image::{Rgba, RgbaImage};
 use snaprust_core::output::{Destination, Export, encode};
 use std::{
@@ -214,7 +214,6 @@ fn exercise(owner: HWND) {
     };
     assert!(!send(version));
     check_bytes(owner, CF_UNICODETEXT.into(), &unicode_text(text));
-    assert!(read_image().is_err());
     assert!(send(clipboard_version()));
     // SAFETY: Static UTF-16 name, after verifying the private station.
     let format = unsafe { RegisterClipboardFormatW(w!("PNG")) };
@@ -222,19 +221,6 @@ fn exercise(owner: HWND) {
     let mut dib = vec![0; bitmap::size(&image).unwrap()];
     bitmap::write(&image, &mut dib);
     check_bytes(owner, CF_DIB.into(), &dib);
-    assert!(read_image().unwrap() == image);
-
-    // A broken preferred format must not mask a valid bitmap supplied by
-    // the same clipboard owner. Exercise real format negotiation in user32.
-    assert!(super::publish(
-        owner,
-        [
-            (format, super::Payload::from_bytes(b"invalid PNG").unwrap()),
-            (CF_DIB.into(), super::Payload::from_bytes(&dib).unwrap()),
-        ],
-        clipboard_version(),
-    ));
-    assert!(read_image().unwrap() == image);
 }
 
 fn check_bytes(owner: HWND, format: u32, expected: &[u8]) {

@@ -260,15 +260,12 @@ typedef NS_ENUM(NSInteger, SRShortcutTab) {
     [list addSection:@"截图入口" hint:@"推荐用数字 1"];
     [self addRow:SRCaptureKey toList:list];
     [self addRow:SRFullKey toList:list];
-    [self addRow:SRClipboardKey toList:list];
     [list addSection:@"快速处理" hint:@"推荐用 ⌃⌥ + 功能字母"];
     for (NSNumber *index in @[@(SRPinKey), @(SRCopyKey), @(SRSaveKey), @(SROCRKey),
                               @(SRScrollKey), @(SRAnnotateKey), @(SRQRKey), @(SRColorKey)]) {
         [self addRow:index.unsignedIntegerValue toList:list];
     }
-    [list addSection:@"贴图与历史" hint:@"推荐用 ⌃⌥ + 功能字母"];
     [self addRow:SRToggleKey toList:list];
-    [self addRow:SRHistoryKey toList:list];
 }
 
 - (void)addEditorRows:(SRShortcutList *)list {

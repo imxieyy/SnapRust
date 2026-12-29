@@ -1,5 +1,5 @@
 //! Core Graphics can read immutable Rust pixels directly. A provider owns
-//! one strong reference, independent of the editor, history or worker queue.
+//! one strong reference, independent of the editor or worker queue.
 use super::ffi;
 use crate::{capture::Picture, frame::FrozenFrame};
 use std::{ffi::c_void, ptr, sync::Arc};

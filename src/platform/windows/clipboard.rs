@@ -1,6 +1,6 @@
 //! Immediate clipboard writes on the UI thread. Image encoding has already
-//! finished on the export worker. Only the explicit clipboard pin command
-//! reads image bytes. It releases the clipboard before decoding on a worker.
+//! finished on the export worker. The desktop app checks the clipboard
+//! sequence before publishing, without fetching the current contents.
 mod bitmap;
 #[cfg(test)]
 mod isolated;
@@ -8,17 +8,17 @@ mod isolated;
 mod live;
 use crate::capture::Picture;
 use snaprust_core::output::{self, Destination};
-use std::{mem, ptr};
+use std::mem;
 use windows_sys::{
     Win32::{
         Foundation::{GetLastError, GlobalFree, HGLOBAL, HWND, NO_ERROR},
         System::{
             DataExchange::{
-                CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
-                OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+                CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard,
+                RegisterClipboardFormatW, SetClipboardData,
             },
-            Memory::{GHND, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
-            Ole::{CF_DIB, CF_DIBV5, CF_UNICODETEXT},
+            Memory::{GHND, GlobalAlloc, GlobalLock, GlobalUnlock},
+            Ole::{CF_DIB, CF_UNICODETEXT},
         },
         UI::Input::KeyboardAndMouse::GetActiveWindow,
     },
@@ -189,77 +189,10 @@ fn publish<const N: usize>(owner: HWND, items: [(u32, Payload); N], version: i64
     }
 }
 
-fn snapshot(format: u32) -> Option<Vec<u8>> {
-    // SAFETY: The caller holds the clipboard open for the entire copy. Only
-    // formats backed by a global memory object are accepted. The borrowed
-    // handle stays owned by Windows and is never used after CloseClipboard.
-    unsafe {
-        let handle = GetClipboardData(format);
-        if handle.is_null() {
-            return None;
-        }
-        let len = GlobalSize(handle);
-        if !(1..=256 * 1024 * 1024).contains(&len) {
-            return None;
-        }
-        let mut data = Vec::new();
-        data.try_reserve_exact(len).ok()?;
-        let source = GlobalLock(handle);
-        if source.is_null() {
-            return None;
-        }
-        data.extend_from_slice(std::slice::from_raw_parts(source.cast(), len));
-        GlobalUnlock(handle);
-        Some(data)
-    }
-}
-
-pub(crate) fn read_image() -> Result<Picture, &'static str> {
-    read_image_at(clipboard_version())
-}
-
-fn read_image_at(mut version: i64) -> Result<Picture, &'static str> {
-    // SAFETY: Both clipboard format names have static, terminated storage.
-    let formats = unsafe {
-        [
-            (RegisterClipboardFormatW(w!("PNG")), true),
-            (RegisterClipboardFormatW(w!("image/png")), true),
-            (u32::from(CF_DIBV5), false),
-            (u32::from(CF_DIB), false),
-        ]
-    };
-    for (format, png) in formats {
-        if format == 0 {
-            continue;
-        }
-        // SAFETY: A NULL owner is sufficient for a read-only transaction.
-        // Release before decoding or trying the next format. Delayed rendering
-        // may advance the counter while we still hold the clipboard open.
-        let data = unsafe {
-            if OpenClipboard(ptr::null_mut()) == 0 {
-                return Err("剪贴板正被占用，请稍后重试。");
-            }
-            if version != clipboard_version() {
-                CloseClipboard();
-                return Err("剪贴板已变化，请重新贴图。");
-            }
-            let bytes = snapshot(format);
-            version = clipboard_version();
-            CloseClipboard();
-            bytes
-        };
-        if let Some(bytes) = data
-            && let Some(image) = bitmap::decode_owned(png, bytes)
-        {
-            return Ok(Picture::new(image));
-        }
-    }
-    Err("找不到支持的图片，请先复制一张大小适中的 PNG 或位图。")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::System::Memory::GlobalSize;
 
     #[test]
     fn movable_blocks_preserve_both_image_formats_without_using_the_clipboard() {
@@ -293,11 +226,15 @@ mod tests {
                 assert!(len > 0);
                 let data = GlobalLock(handle.0);
                 assert!(!data.is_null());
-                let result = bitmap::decode(is_png, std::slice::from_raw_parts(data.cast(), len));
+                let result = bitmap::matches_output(
+                    is_png,
+                    std::slice::from_raw_parts(data.cast(), len),
+                    &image,
+                );
                 GlobalUnlock(handle.0);
                 result
             };
-            assert!(actual.as_ref() == Some(image.as_ref()));
+            assert!(actual);
         }
     }
 

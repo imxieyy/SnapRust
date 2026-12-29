@@ -21,9 +21,6 @@ void sr_scroll_frame(uint64_t token, const void *image, uint32_t width, uint32_t
 
 typedef enum : int32_t {
     SRMenuCapture = 1,
-    SRMenuHistory = 2,
-    SRMenuClearHistory = 3,
-    SRMenuToggleHistory = 4,
     SRMenuQuit = 5,
     SRMenuHome = 6,
     SRMenuPractice = 7,
@@ -38,7 +35,6 @@ typedef enum : int32_t {
     SRMenuSave = 16,
     SRMenuCopy = 17,
     SRMenuBindingsChanged = 18,
-    SRMenuPinClipboard = 19,
     SRMenuTogglePins = 20,
     SRMenuClosePins = 21,
     SRMenuSettings = 22,
@@ -92,7 +88,6 @@ int sr_shortcut_status(int index);
 int sr_retry_capture(void);
 void sr_more_tools(void *view);
 void sr_show_settings(void);
-void sr_pin_clipboard(void);
 void sr_toggle_pins(void);
 const char *sr_active_shortcut(int index);
 const char *sr_editor_preference(const char *identifier);

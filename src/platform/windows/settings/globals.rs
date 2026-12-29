@@ -26,7 +26,6 @@ impl Global {
     pub(super) fn definition(self) -> Definition {
         let (id, title, default, suggestion) = match self {
             Self::Select => ("capture", "自由截图", keys::CAPTURE, ""),
-            Self::PinClipboard => ("global_clipboard", "剪贴板贴图", "ctrl-alt-1", ""),
             Self::TogglePins => ("global_toggle", "隐藏或恢复贴图", "ctrl-alt-h", ""),
             Self::Ocr => ("global_ocr", "OCR 识别文字", "", "ctrl-alt-o"),
             Self::AnnotateText => ("global_annotate", "文字标注", "", "ctrl-alt-t"),
@@ -37,7 +36,6 @@ impl Global {
             Self::Color => ("global_color", "屏幕取色", "", "ctrl-alt-i"),
             Self::Qr => ("global_qr", "读取二维码", "", "ctrl-alt-q"),
             Self::Scroll => ("global_scroll", "长截图", "", "ctrl-alt-l"),
-            Self::History => ("global_history", "截图历史", "", "ctrl-alt-r"),
         };
         Definition {
             id,
@@ -49,6 +47,9 @@ impl Global {
 }
 
 pub(super) fn sanitize(values: &mut Map) {
+    // Drop retired settings on the next normal save, never on startup.
+    values.remove("global_clipboard");
+    values.remove("global_history");
     let mut taken = Vec::new();
     for action in Global::ALL {
         let id = action.definition().id;
@@ -65,14 +66,12 @@ pub(super) fn sanitize(values: &mut Map) {
             }
         }
     }
-    for action in [Global::PinClipboard, Global::TogglePins] {
-        let def = action.definition();
-        if !values.contains_key(def.id)
-            && (taken.iter().any(|key| key == def.default)
-                || bindings::ids().any(|id| values.get(id).is_some_and(|key| key == def.default)))
-        {
-            values.insert(def.id.to_owned(), String::new());
-        }
+    let toggle = Global::TogglePins.definition();
+    if !values.contains_key(toggle.id)
+        && (taken.iter().any(|key| key == toggle.default)
+            || bindings::ids().any(|id| values.get(id).is_some_and(|key| key == toggle.default)))
+    {
+        values.insert(toggle.id.to_owned(), String::new());
     }
 }
 
@@ -249,6 +248,8 @@ mod tests {
         let mut values = Map::from([
             ("capture".into(), "ctrl-alt-1".into()),
             ("rectangle".into(), "ctrl-alt-h".into()),
+            ("global_clipboard".into(), "ctrl-alt-1".into()),
+            ("global_history".into(), "ctrl-alt-c".into()),
             ("global_pin".into(), "ctrl-alt-1".into()),
             ("global_ocr".into(), "ctrl-s".into()),
             ("global_copy".into(), "ctrl-alt-c".into()),
@@ -256,7 +257,8 @@ mod tests {
         ]);
         sanitize(&mut values);
         assert_eq!(values["capture"], "ctrl-alt-1");
-        assert_eq!(values["global_clipboard"], "");
+        assert!(!values.contains_key("global_clipboard"));
+        assert!(!values.contains_key("global_history"));
         assert_eq!(values["global_toggle"], "");
         assert_eq!(values["global_save"], "ctrl-alt-c");
         for key in ["global_pin", "global_ocr", "global_copy"] {
@@ -287,16 +289,16 @@ mod tests {
     #[test]
     fn bulk_fill_skips_internal_and_external_conflicts_without_overwriting() {
         let mut keys = chords();
-        keys[Global::Ocr as usize] = "ctrl-alt-r".into();
+        keys[Global::Ocr as usize] = "ctrl-alt-q".into();
         bindings::set(0, "ctrl-alt-p").unwrap();
         assert_eq!(
             suggest(&mut keys, |_, action| action != Global::Scroll),
-            (6, 3)
+            (5, 3)
         );
-        for a in [Global::History, Global::Pin, Global::Scroll] {
+        for a in [Global::Qr, Global::Pin, Global::Scroll] {
             assert!(keys[a as usize].is_empty());
         }
-        assert_eq!(keys[Global::Ocr as usize], "ctrl-alt-r");
+        assert_eq!(keys[Global::Ocr as usize], "ctrl-alt-q");
         assert_eq!(keys[Global::Copy as usize], "ctrl-alt-c");
         bindings::reset();
         assert_eq!(suggest(&mut keys, |_, _| true), (2, 1));

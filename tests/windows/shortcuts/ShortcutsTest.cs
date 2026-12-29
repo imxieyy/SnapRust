@@ -18,6 +18,7 @@ sealed class ShortcutsTest
     const string TextFirst = "AnnotateText Pin Copy Save Rectangle Ellipse Brush Arrow Ocr Mosaic Move Cover Qr Scroll Undo Redo Close";
     const int Command = 0x111, Click = 0xf5, KeyDown = 0x100;
     const int F13 = 0x7c, F14 = 0x7d, F15 = 0x7e, F16 = 0x7f, F19 = 0x82;
+    const int GlobalOcrRow = 5, GlobalScrollRow = 6;
     const int Timeout = 3000;
     readonly string config, order;
     readonly NativeWindow blocker = new NativeWindow();
@@ -279,7 +280,7 @@ sealed class ShortcutsTest
               "Toolbar controls leaked onto the shortcut page");
         Select(4, "F19");
         Press(Global);
-        Select(7, "Ctrl+Alt+Shift+F16");
+        Select(GlobalScrollRow, "Ctrl+Alt+Shift+F16");
         Check(!Free(F13) && !Free(F16), "Sorting released a global shortcut");
     }
 
@@ -297,7 +298,7 @@ sealed class ShortcutsTest
         Check(IsWindowVisible(Control(Up)) && Send(Control(List), 0x18b) == 17,
               "Settings did not start on the toolbar page");
         Press(Global);
-        Check(Send(Control(List), 0x18b) == 13, "Missing global actions"); // LB_GETCOUNT
+        Check(Send(Control(List), 0x18b) == 11, "Unexpected global action count"); // LB_GETCOUNT
     }
 
     void OpenAndCancel(int id, int key)
@@ -321,15 +322,16 @@ sealed class ShortcutsTest
         OpenSettings();
         Select(0, "Ctrl+Alt+Shift+F13");
         Check(!Free(F13), "Startup did not register the legacy capture shortcut");
-        Select(7, restart ? "Ctrl+Alt+Shift+F16" : ""); // Global scrolling capture
+        Select(GlobalScrollRow, restart ? "Ctrl+Alt+Shift+F16" : ""); // Global scrolling capture
         if (!restart)
         {
+            Check(Free(F14) && Free(F16), "A retired shortcut is still registered");
             Set("Shift+Alt+Ctrl+F14");
             Saved("global_scroll=ctrl-alt-shift-f14");
             Check(!Free(F14), "Global shortcut was saved but not registered");
             Set("Ctrl+Alt+Shift+F15"); // Reserved by the driver throughout the test.
             Saved("global_scroll=ctrl-alt-shift-f14");
-            Select(7, "Ctrl+Alt+Shift+F14");
+            Select(GlobalScrollRow, "Ctrl+Alt+Shift+F14");
             Check(!Free(F14), "Failed replacement released the old shortcut");
             Set("Ctrl+Alt+Shift+F16");
             Saved("global_scroll=ctrl-alt-shift-f16");
@@ -345,9 +347,9 @@ sealed class ShortcutsTest
             OpenAndCancel(1, F13);
             OpenAndCancel(2, F16);
             OpenSettings();
-            Select(7, "Ctrl+Alt+Shift+F16");
+            Select(GlobalScrollRow, "Ctrl+Alt+Shift+F16");
             Press(Clear);
-            Select(7, ""); // The global default is empty, so the override goes away.
+            Select(GlobalScrollRow, ""); // The global default is empty, so the override goes away.
             Check(!Array.Exists(File.ReadAllLines(config), s => s.StartsWith("global_scroll=") &&
                 s != "global_scroll="), "Cleared global shortcut remained on disk");
             Check(Free(F16), "Cleared shortcut remained registered");
@@ -391,17 +393,19 @@ sealed class ShortcutsTest
         if (restart)
         {
             Press(Global);
-            Select(7, "");
+            Select(GlobalScrollRow, "");
             bool scrollFree = Free('L', 3);
             Press(Suggest);
-            Select(7, scrollFree ? "Ctrl+Alt+L" : "");
+            Select(GlobalScrollRow, scrollFree ? "Ctrl+Alt+L" : "");
             if (scrollFree) Saved("global_scroll=ctrl-alt-l");
             bool ocrFree = Free('O', 3);
             Press(Fill);
-            Select(6, ocrFree ? "Ctrl+Alt+O" : "");
+            Select(GlobalOcrRow, ocrFree ? "Ctrl+Alt+O" : "");
             if (ocrFree) Saved("global_ocr=ctrl-alt-o");
             Select(0, "Ctrl+Alt+Shift+F13");
-            Saved("global_clipboard=");
+            Saved("global_toggle=");
+            Check(!Array.Exists(File.ReadAllLines(config), s => s.StartsWith("global_clipboard=") ||
+                s.StartsWith("global_history=")), "Retired shortcut preferences survived the next save");
         }
         Press(Guide);
         Check(IsWindowVisible(Control(List)) && Send(Control(List), 0x18b) > 0 &&
@@ -457,7 +461,7 @@ sealed class ShortcutsTest
         var order = Path.Combine(local.FullName, "selection-toolbar.txt");
         try
         {
-            File.WriteAllText(config, "capture=ctrl-alt-shift-f13\nglobal_clipboard=\nglobal_toggle=\nannotate_text=f17\n");
+            File.WriteAllText(config, "capture=ctrl-alt-shift-f13\nglobal_clipboard=ctrl-alt-shift-f14\nglobal_history=ctrl-alt-shift-f16\nglobal_toggle=\nannotate_text=f17\n");
             new ShortcutsTest(config, order).Run(args[0], folder);
             Console.WriteLine("Toolbar ordering, restart and reset, shortcut tabs, recording, conflict, replacement, capture and scroll picker cancellation, clear, restore and recommendations passed.");
             return 0;

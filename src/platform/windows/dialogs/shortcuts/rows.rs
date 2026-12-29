@@ -27,11 +27,7 @@ pub(super) struct Entry {
 const SECTIONS: &[(&str, &[usize])] = &[
     (
         "截图入口",
-        &[
-            Global::Select as usize,
-            Global::Full as usize,
-            Global::PinClipboard as usize,
-        ],
+        &[Global::Select as usize, Global::Full as usize],
     ),
     (
         "快速处理",
@@ -46,10 +42,7 @@ const SECTIONS: &[(&str, &[usize])] = &[
             Global::Color as usize,
         ],
     ),
-    (
-        "贴图与历史",
-        &[Global::TogglePins as usize, Global::History as usize],
-    ),
+    ("贴图管理", &[Global::TogglePins as usize]),
 ];
 
 const REFERENCE_ROWS: &[&str] = &[
@@ -183,7 +176,9 @@ mod tests {
     fn groups_preserve_every_slot_and_keep_reference_read_only() {
         let mut slots: Vec<_> = Page::Global.slots().chain(Page::Editor.slots()).collect();
         assert_eq!(Page::Global.slots().count(), settings::GLOBAL_COUNT);
-        assert_eq!(Page::Global.slots().nth(7), Some(Global::Scroll as usize));
+        assert_eq!(Page::Global.slots().nth(5), Some(Global::Ocr as usize));
+        assert_eq!(Page::Global.slots().nth(6), Some(Global::Scroll as usize));
+        assert_eq!(Page::Global.slots().nth(8), Some(Global::Qr as usize));
         assert_eq!(
             Page::Editor.slots().next(),
             Some(settings::GLOBAL_COUNT + 12)

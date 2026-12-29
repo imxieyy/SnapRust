@@ -45,9 +45,7 @@ const SCREEN: &[Button] = &[
     Button::new(Capture(StartMode::Scroll), Icon::Scroll, "长截图"),
 ];
 const UTILITIES: &[Button] = &[
-    Button::new(Command::PinClipboard, Icon::PinClipboard, "剪贴板贴图"),
     Button::new(Command::TogglePins, Icon::TogglePins, "隐藏或恢复贴图"),
-    Button::new(Command::History, Icon::History, "截图历史"),
     Button::new(Command::Settings, Icon::Settings, "设置"),
 ];
 
@@ -282,7 +280,7 @@ mod tests {
                 .flat_map(|group| group.iter())
                 .all(|tool| !tool.label.is_empty())
         );
-        assert_eq!((WIDTH, HEIGHT), (621., 44.));
+        assert_eq!((WIDTH, HEIGHT), (549., 44.));
     }
 
     #[test]
@@ -293,7 +291,7 @@ mod tests {
             .filter_map(|b| b.action.shortcut_index())
             .collect();
         rows.sort_unstable();
-        assert_eq!(rows, (0..13).collect::<Vec<_>>());
+        assert_eq!(rows, (0..11).collect::<Vec<_>>());
         let tips = tooltip_regions(Shortcut::Unavailable, &order());
         assert_eq!(tips.len(), TOOL_COUNT + 3);
         for pair in tips.windows(2) {
@@ -315,9 +313,9 @@ mod tests {
         assert_eq!(items[TOOL_COUNT - 2].label, "设置");
         assert_eq!(items[TOOL_COUNT - 2].shortcut, None);
         assert_eq!(items[TOOL_COUNT - 1].label, "OCR 文字识别");
-        assert_eq!(items[TOOL_COUNT - 1].shortcut, Some(3));
+        assert_eq!(items[TOOL_COUNT - 1].shortcut, Some(2));
         let tips = tooltip_regions(Shortcut::Unavailable, &order);
-        assert_eq!(tips[TOOL_COUNT].0, 505.);
+        assert_eq!(tips[TOOL_COUNT].0, 433.);
         assert!(tips[TOOL_COUNT].2.starts_with("OCR"));
         assert!(tips[5].2.starts_with("文字标注"));
         assert_eq!(tips[TOOL_COUNT + 1].0, MORE_X);
@@ -353,7 +351,7 @@ mod tests {
         assert_eq!(preferred[2..], fallback[2..]);
         assert_eq!(
             preferred.last(),
-            Some(&(582., 32., "收起工具条  Esc".into()))
+            Some(&(510., 32., "收起工具条  Esc".into()))
         );
     }
 }

@@ -34,15 +34,23 @@ fn output_dir() -> std::path::PathBuf {
 pub fn run(cx: &mut App) {
     cx.set_activation_policy(ActivationPolicy::Accessory);
     std::fs::create_dir_all(output_dir()).unwrap();
-    crate::platform::render_shortcuts(&output_dir());
     cx.spawn(async move |cx| {
         let events = events::channel();
+        // Check the native menu's order and routing without reading the screen.
+        crate::platform::render_shortcuts(&output_dir());
+        for expected in [StartMode::Select, StartMode::Full, StartMode::Ocr, StartMode::Qr] {
+            let Ok(Event::Command(Command::Capture(mode))) = events.try_recv() else {
+                panic!("missing status menu action for {expected:?}");
+            };
+            assert_eq!(mode, expected);
+        }
+        assert!(events.is_empty());
         exercise_launcher(cx, &events).await;
         exercise_editor(cx).await;
         exercise_modes(cx, &events).await;
         exercise_region(cx, &events).await;
         println!(
-            "All 14 launcher actions, 10 editor modes, shortcut settings, region capture, toolbar sorting, shape edits, inline text re-editing, OCR, QR and long-image review checks passed."
+            "Status menu region, full screen, OCR and QR, 12 launcher actions, 10 editor modes, shortcut settings, region capture, toolbar sorting, shape edits, inline text re-editing, OCR, QR and long-image review checks passed."
         );
         cx.update(|cx| cx.quit());
     })
@@ -481,10 +489,8 @@ fn verify_home(
         (300., Command::Capture(Color)),
         (336., Command::Capture(Qr)),
         (372., Command::Capture(Scroll)),
-        (413., Command::PinClipboard),
-        (449., Command::TogglePins),
-        (485., Command::History),
-        (521., Command::Settings),
+        (413., Command::TogglePins),
+        (449., Command::Settings),
     ] {
         let y = home::HEIGHT / 2.;
         click(handle.into(), cx, x, y);

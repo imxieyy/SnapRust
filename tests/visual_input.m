@@ -41,10 +41,41 @@ void sr_type_sample(void *view) {
 }
 @end
 
+// Build menus on a fresh desktop without installing a status item or
+// touching the system hotkey registry. Rust consumes these commands
+// without allowing a capture or picker to start.
+@interface SRDesktop : NSObject
+- (NSMenu *)statusMenu;
+- (NSMenu *)moreToolsMenu;
+- (void)updatePinMenu:(NSUInteger)count hidden:(BOOL)hidden;
+@end
+
+static void checkStatusMenu(void) {
+    SRDesktop *desktop = [SRDesktop new];
+    NSMenu *menu = [desktop statusMenu];
+    NSArray<NSString *> *titles = @[@"截图（自由框选）", @"全屏截图", @"OCR 识别文字", @"识别二维码"];
+    const SRShortcutAction actions[] = {SRCaptureKey, SRFullKey, SROCRKey, SRQRKey};
+    for (NSUInteger i = 0; i < titles.count; ++i) {
+        NSMenuItem *item = [menu itemAtIndex:i];
+        if (![item.title isEqualToString:titles[i]] || item.tag != actions[i] ||
+            !item.enabled || !item.image || item.submenu || item.target != desktop) abort();
+    }
+    for (NSMenu *list in @[menu, [desktop moreToolsMenu]]) {
+        if ([list itemWithTitle:@"剪贴板贴图"] || [list itemWithTitle:@"截图历史"]) abort();
+    }
+    NSMenuItem *visibility = [menu itemWithTitle:@"隐藏全部贴图"];
+    if (!visibility || visibility.enabled) abort();
+    [desktop updatePinMenu:1 hidden:YES];
+    if (!visibility.enabled || ![visibility.title isEqualToString:@"恢复全部贴图"]) abort();
+    [desktop updatePinMenu:0 hidden:NO];
+    for (NSUInteger i = 0; i < titles.count; ++i) [menu performActionForItemAtIndex:i];
+}
+
 void sr_render_shortcuts(const char *directory);
 
 void sr_render_shortcuts(const char *directory) {
     @autoreleasepool {
+        checkStatusMenu();
         SRShortcuts *keys = [[SRPreviewKeys alloc] initWithDefaults:nil];
         SRShortcutSettings *panel = [[SRShortcutSettings alloc] initWithShortcuts:keys];
         [panel buildWindow];
@@ -54,7 +85,7 @@ void sr_render_shortcuts(const char *directory) {
         NSView *root = window.contentView;
         if (!root || window.visible || tabs.segmentCount != 4 || bars.segmentCount != 2) abort();
         NSArray<NSString *> *names = @[@"toolbar-order", @"launcher-order", @"shortcuts", @"editor-keys", @"key-reference"];
-        const NSUInteger expectedIcons[] = {17, 14, 13, 17, 0};
+        const NSUInteger expectedIcons[] = {17, 12, 11, 17, 0};
         NSString *folder = [NSString stringWithUTF8String:directory];
         for (NSString *appearance in @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]) {
             window.appearance = [NSAppearance appearanceNamed:appearance];

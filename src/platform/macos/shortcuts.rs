@@ -12,7 +12,7 @@ use std::{
 };
 
 /// Mirrors SRShortcutAction in native/macos/desktop/Shortcuts.h.
-pub const GLOBAL_COUNT: i32 = 13;
+const GLOBAL_COUNT: i32 = crate::events::Command::GLOBAL_SHORTCUTS.len() as i32;
 
 pub fn active_shortcut(index: i32) -> String {
     // SAFETY: AppKit lends a UTF-8 string for this synchronous copy.
@@ -223,7 +223,7 @@ mod tests {
 
     #[test]
     fn toolbar_rows_have_stable_binding_indices_and_one_fixed_command() {
-        for (launcher, count, fixed) in [(false, 17, "取消"), (true, 14, "设置")] {
+        for (launcher, count, fixed) in [(false, 17, "取消"), (true, 12, "设置")] {
             assert_eq!(sr_toolbar_load(launcher), count);
             let rows = (0..count)
                 .map(|row| {

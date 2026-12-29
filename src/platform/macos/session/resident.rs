@@ -73,7 +73,6 @@ struct Resident {
     session: Option<Session>,
     generation: u64,
     picker: Option<gpui::Task<()>>,
-    history: bool,
     quitting: bool,
 }
 
@@ -81,11 +80,7 @@ impl Resident {
     fn ensure_session(&mut self) -> io::Result<&mut Session> {
         if self.session.is_none() {
             self.generation += 1;
-            let mut session = Session::start(self.generation)?;
-            if self.history {
-                session.send(Request::History(true))?;
-            }
-            self.session = Some(session);
+            self.session = Some(Session::start(self.generation)?);
         }
         Ok(self.session.as_mut().unwrap())
     }
@@ -129,14 +124,7 @@ impl Resident {
                     child.send(Request::Keys(Keys::current()))?;
                 }
             }
-            Event::Command(Command::ToggleHistory) => {
-                self.history = !self.history;
-                if let Some(child) = &mut self.session {
-                    child.send(Request::History(self.history))?;
-                }
-            }
-            Event::Command(Command::ClearHistory | Command::ClosePins)
-                if self.session.is_none() => {}
+            Event::Command(Command::ClosePins) if self.session.is_none() => {}
             Event::Command(_) if self.picker.is_some() => {}
             Event::Command(Command::Capture(StartMode::Select)) if self.session.is_none() => {
                 // Show the native picker first. Start loading AppKit for the

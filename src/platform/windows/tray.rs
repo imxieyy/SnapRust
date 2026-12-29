@@ -2,16 +2,10 @@
 //! window it also receives TaskbarCreated when Explorer restarts.
 use super::{Global, hotkeys, session::Signal, settings};
 use crate::{
-    capture::Picture,
     events::{self, Event, WindowsCommand},
     platform::keys,
 };
-use snaprust_core::history::{History, MAX_ENTRIES};
-use std::{
-    cell::{Cell, RefCell},
-    ptr,
-    sync::OnceLock,
-};
+use std::{cell::Cell, ptr, sync::OnceLock};
 use windows_sys::{
     Win32::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM},
@@ -33,14 +27,9 @@ const ICON_ID: u32 = 1;
 thread_local! {
     // Even the detached editor process can own native popup menus. Only
     // the attached resident installs hotkeys and a notification icon.
-    static MENU_WINDOW: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
     static OWNER: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
-    static HISTORY: RefCell<History> = RefCell::new(History::default());
 }
 
-pub(crate) fn remember(image: Picture) {
-    HISTORY.with_borrow_mut(|history| history.remember(image));
-}
 const NOTIFY: u32 = WM_APP + 1;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
@@ -84,10 +73,6 @@ impl Tray {
         menu(self.hwnd, active)
     }
 
-    pub(crate) fn history_enabled() -> bool {
-        HISTORY.with_borrow(History::enabled)
-    }
-
     // An editor session also needs a window for display changes and native
     // menus. Only attach() makes it an icon owner and registers a shortcut.
     pub(crate) fn window() -> Result<Self, &'static str> {
@@ -128,7 +113,6 @@ impl Tray {
                 UnregisterClassW(CLASS, instance);
                 return Err(ERROR);
             }
-            MENU_WINDOW.set(hwnd);
             Ok(Self { hwnd, instance })
         }
     }
@@ -144,7 +128,6 @@ impl Drop for Tray {
                 hotkeys::detach(self.hwnd);
                 Shell_NotifyIconW(NIM_DELETE, &notification(self.hwnd));
             }
-            MENU_WINDOW.set(ptr::null_mut());
             DestroyWindow(self.hwnd);
             UnregisterClassW(CLASS, self.instance);
         }
@@ -265,61 +248,13 @@ const OPEN: usize = 3;
 const RETRY: usize = 4;
 const QUIT: usize = 5;
 const OCR: usize = 6;
-const CLIP: usize = 7;
+const QR: usize = 7;
 const TOGGLE: usize = 8;
 const CLOSE: usize = 9;
 const SETTINGS: usize = 10;
-const HISTORY_TOGGLE: usize = 11;
-const HISTORY_CLEAR: usize = 12;
-const RECENT: usize = 20;
 
 fn label(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
-}
-
-fn history_menu() -> HMENU {
-    // SAFETY: The caller takes ownership of this menu on the UI thread.
-    unsafe {
-        let recent = CreatePopupMenu();
-        if recent.is_null() {
-            return recent;
-        }
-        // Snapshot just the dimensions. No borrow or image reference is held
-        // across Win32 calls, including the nested menu loop.
-        let (enabled, sizes) = HISTORY.with_borrow(|history| {
-            let sizes: [_; MAX_ENTRIES] =
-                std::array::from_fn(|i| history.get(i).map(|image| image.dimensions()));
-            (history.enabled(), sizes)
-        });
-        AppendMenuW(
-            recent,
-            if enabled { MF_CHECKED } else { MF_STRING },
-            HISTORY_TOGGLE,
-            w!("本次运行记住已完成的截图"),
-        );
-        AppendMenuW(
-            recent,
-            if sizes[0].is_some() {
-                MF_STRING
-            } else {
-                MF_GRAYED
-            },
-            HISTORY_CLEAR,
-            w!("清空历史"),
-        );
-        for (idx, (width, height)) in sizes.into_iter().flatten().enumerate() {
-            let title = label(&format!("贴图 {}　{width} × {height}", idx + 1));
-            AppendMenuW(recent, MF_STRING, RECENT + idx, title.as_ptr());
-        }
-        recent
-    }
-}
-
-pub(crate) fn show_history() {
-    let hwnd = MENU_WINDOW.get();
-    if !hwnd.is_null() {
-        track_menu(hwnd, history_menu);
-    }
 }
 
 fn shortcut_label(title: &str, action: Global) -> Vec<u16> {
@@ -354,16 +289,16 @@ fn popup_menu(active: bool) -> HMENU {
             popup,
             MF_STRING,
             OCR,
-            shortcut_label("框选识别文字", Global::Ocr).as_ptr(),
+            shortcut_label("OCR 识别文字", Global::Ocr).as_ptr(),
         );
-        AppendMenuW(popup, MF_STRING, OPEN, w!("打开 PNG…"));
-        AppendMenuW(popup, MF_SEPARATOR, 0, ptr::null());
         AppendMenuW(
             popup,
             MF_STRING,
-            CLIP,
-            shortcut_label("从剪贴板贴图", Global::PinClipboard).as_ptr(),
+            QR,
+            shortcut_label("识别二维码", Global::Qr).as_ptr(),
         );
+        AppendMenuW(popup, MF_STRING, OPEN, w!("打开 PNG…"));
+        AppendMenuW(popup, MF_SEPARATOR, 0, ptr::null());
         let available = if super::pin::any() {
             MF_STRING
         } else {
@@ -376,18 +311,6 @@ fn popup_menu(active: bool) -> HMENU {
             shortcut_label("隐藏或显示全部贴图", Global::TogglePins).as_ptr(),
         );
         AppendMenuW(popup, available, CLOSE, w!("关闭全部贴图"));
-        let recent = history_menu();
-        // On success the parent owns the submenu.
-        if !recent.is_null()
-            && AppendMenuW(
-                popup,
-                MF_POPUP,
-                recent as usize,
-                shortcut_label("截图历史", Global::History).as_ptr(),
-            ) == 0
-        {
-            DestroyMenu(recent);
-        }
         AppendMenuW(popup, MF_SEPARATOR, 0, ptr::null());
         AppendMenuW(popup, MF_STRING, SETTINGS, w!("设置…"));
         if !active {
@@ -401,10 +324,6 @@ fn popup_menu(active: bool) -> HMENU {
 }
 
 fn menu(hwnd: HWND, active: bool) {
-    track_menu(hwnd, || popup_menu(active));
-}
-
-fn track_menu(hwnd: HWND, build: impl FnOnce() -> HMENU) {
     let mut pos = POINT::default();
     // SAFETY: This UI-thread window owns the popup during the nested menu
     // loop. The menu is destroyed before dispatching any command.
@@ -412,7 +331,7 @@ fn track_menu(hwnd: HWND, build: impl FnOnce() -> HMENU) {
         if GetCursorPos(&mut pos) == 0 {
             return;
         }
-        let popup = build();
+        let popup = popup_menu(active);
         if popup.is_null() {
             return;
         }
@@ -435,19 +354,12 @@ fn track_menu(hwnd: HWND, build: impl FnOnce() -> HMENU) {
         FULL => send(WindowsCommand::Shortcut(Global::Full)),
         OPEN => send(WindowsCommand::Open),
         OCR => send(WindowsCommand::Shortcut(Global::Ocr)),
-        CLIP => send(WindowsCommand::Shortcut(Global::PinClipboard)),
+        QR => send(WindowsCommand::Shortcut(Global::Qr)),
         TOGGLE => send(WindowsCommand::Shortcut(Global::TogglePins)),
         CLOSE => send(WindowsCommand::ClosePins),
         SETTINGS => {
             // SAFETY: Route this command to our own UI thread after menu teardown.
             unsafe { PostMessageW(hwnd, WM_COMMAND, SETTINGS, 0) };
-        }
-        HISTORY_TOGGLE => HISTORY.with_borrow_mut(History::toggle),
-        HISTORY_CLEAR => HISTORY.with_borrow_mut(History::clear),
-        RECENT.. => {
-            if let Some(image) = HISTORY.with_borrow(|h| h.get(chosen - RECENT).cloned()) {
-                events::send(Event::Pin(image));
-            }
         }
         QUIT => send(WindowsCommand::Quit),
         RETRY if OWNER.get() == hwnd => {
@@ -507,28 +419,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tray_history_only_lists_finished_images_when_enabled() {
-        let image = Picture::new(image::RgbaImage::new(8, 4));
-        remember(image.clone());
-        assert!(HISTORY.with_borrow(|h| h.get(0).is_none()));
-        HISTORY.with_borrow_mut(History::toggle);
-        remember(image.clone());
-        assert!(HISTORY.with_borrow(|h| std::sync::Arc::ptr_eq(h.get(0).unwrap(), &image)));
-        let popup = popup_menu(true);
-        // SAFETY: Inspect only our private, never-shown menu and its submenus.
-        unsafe {
-            assert_ne!(GetMenuState(popup, RECENT as u32, MF_BYCOMMAND), u32::MAX);
-            assert_eq!(
-                GetMenuState(popup, (RECENT + 1) as u32, MF_BYCOMMAND),
-                u32::MAX
-            );
-            DestroyMenu(popup);
-        }
-        HISTORY.with_borrow_mut(History::toggle);
-        assert!(HISTORY.with_borrow(|h| h.get(0).is_none() && !h.enabled()));
-    }
-
-    #[test]
     fn version_four_callbacks_require_the_matching_icon() {
         for msg in [NIN_SELECT, NIN_KEYSELECT, WM_CONTEXTMENU] {
             assert_eq!(icon_message(((ICON_ID << 16) | msg) as LPARAM), Some(msg));
@@ -538,12 +428,17 @@ mod tests {
     }
 
     #[test]
-    fn retry_is_only_available_when_the_shortcut_is_unregistered() {
+    fn menu_keeps_recognition_commands_together_and_retry_only_when_needed() {
         for active in [true, false] {
             let popup = popup_menu(active);
             assert!(!popup.is_null());
             // SAFETY: Inspect a private, never-shown menu on its owner thread.
             let commands: Vec<_> = unsafe {
+                for id in [OCR, QR] {
+                    let state = GetMenuState(popup, id as u32, MF_BYCOMMAND);
+                    assert_eq!(state & (MF_DISABLED | MF_GRAYED), 0);
+                }
+                assert!((0..GetMenuItemCount(popup)).all(|i| GetSubMenu(popup, i).is_null()));
                 let ids = (0..GetMenuItemCount(popup))
                     .map(|i| GetMenuItemID(popup, i) as usize)
                     .filter(|&id| id != 0 && id != u32::MAX as usize)
@@ -551,7 +446,7 @@ mod tests {
                 DestroyMenu(popup);
                 ids
             };
-            let mut expected = vec![REGION, FULL, OCR, OPEN, CLIP, TOGGLE, CLOSE, SETTINGS];
+            let mut expected = vec![REGION, FULL, OCR, QR, OPEN, TOGGLE, CLOSE, SETTINGS];
             if !active {
                 expected.push(RETRY);
             }

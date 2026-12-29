@@ -2,8 +2,8 @@
 //! Match the originating session once, before touching any editor state.
 use super::{Editor, EditorState};
 use crate::{
-    capture::{Capture, Picture},
-    events::{self, DialogResult, EditorReply, Event, Recognition, RecognitionKind, SessionId},
+    capture::Capture,
+    events::{DialogResult, EditorReply, Recognition, RecognitionKind, SessionId},
     output::{self, Destination, Export},
     platform::{self, DialogKind},
 };
@@ -23,7 +23,6 @@ impl Editor {
         let crop = self.selection_or_target();
         #[cfg(target_os = "macos")]
         if self.can_share_long_pin(crop) && platform::pin_long_image(&self.capture.image, window) {
-            events::send(Event::RememberLongPin(self.capture.image.clone()));
             window.remove_window();
             return;
         }
@@ -36,7 +35,6 @@ impl Editor {
             self.capture.display
         };
         if platform::pin(&image, display, placement, window) {
-            events::send(Event::Remember(image));
             window.remove_window();
         } else {
             self.notice = "无法创建贴图，请检查显示器后重试。".into();
@@ -107,7 +105,7 @@ impl Editor {
                 self.focus.focus(window, cx);
                 self.finish_dialog(result, window, cx);
             }
-            EditorReply::Exported { image, result } => self.finish_export(image, result, window),
+            EditorReply::Exported(result) => self.finish_export(result, window),
         }
         cx.notify();
     }
@@ -133,17 +131,11 @@ impl Editor {
         self.invalidate_selection();
     }
 
-    fn finish_export(
-        &mut self,
-        image: Picture,
-        result: Result<Export, String>,
-        window: &mut Window,
-    ) {
+    fn finish_export(&mut self, result: Result<Export, String>, window: &mut Window) {
         match result {
             Err(message) => self.notice = message,
             Ok(result) => {
                 if platform::finish_export(result, window) {
-                    events::send(Event::Remember(image));
                     window.remove_window();
                 } else {
                     self.notice = "剪贴板已变化或无法写入，请重试或另存为文件".into();

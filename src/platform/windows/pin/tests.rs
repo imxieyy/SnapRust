@@ -24,13 +24,11 @@ fn open(sample: &Picture, m: Monitor, offset: i32) -> Rc<Pin> {
     let mut bounds = view::center(sample, m);
     bounds[0] += offset;
     let start = Instant::now();
-    let hwnd = create_standalone(sample.clone(), bounds).unwrap();
+    let hwnd = create(sample.clone(), bounds).unwrap();
     let pin = lookup(hwnd).unwrap();
-    // SAFETY: Dispatch just our deferred focus message on the owner thread.
+    pin.focus();
+    // SAFETY: Inspect the pin owned by this test thread.
     unsafe {
-        let mut msg = MSG::default();
-        assert_ne!(PeekMessageW(&mut msg, hwnd, FOCUS, FOCUS, PM_REMOVE), 0);
-        DispatchMessageW(&msg);
         assert_ne!(GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST, 0);
         assert!(confirm_paint(&pin));
         println!(
@@ -53,17 +51,12 @@ fn open(sample: &Picture, m: Monitor, offset: i32) -> Rc<Pin> {
 fn check_stale_requests(sample: &Picture, monitor: Monitor, first: &Pin, second: &Pin) {
     // A third pin is ready to show, but focus has moved away from the
     // originating window before its request can run. Use only our own HWNDs.
-    let hwnd = create_standalone(sample.clone(), view::center(sample, monitor)).unwrap();
+    let hwnd = create(sample.clone(), view::center(sample, monitor)).unwrap();
     first.focus();
-    // SAFETY: All three pins live on the test thread. Dispatch only the
-    // third pin's queued message, then simulate the editor closing late.
+    // SAFETY: All three pins live on this thread. A late focus handoff
+    // must not override the user's selection of the first pin.
     unsafe {
         assert_eq!(GetForegroundWindow(), first.hwnd);
-        let mut msg = MSG::default();
-        assert_ne!(PeekMessageW(&mut msg, hwnd, FOCUS, FOCUS, PM_REMOVE), 0);
-        DispatchMessageW(&msg);
-        assert_eq!(GetForegroundWindow(), first.hwnd);
-        assert_eq!(GetFocus(), first.hwnd);
         PENDING.set(Some(Handoff {
             editor: second.hwnd,
             pin: hwnd,

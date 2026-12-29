@@ -41,6 +41,30 @@ mod tests {
     const DEFAULTS: [Icon; 4] = [Icon::Pin, Icon::Save, Icon::Copy, Icon::Ocr];
 
     #[test]
+    fn retired_launcher_tools_do_not_shift_or_duplicate_saved_buttons() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("launcher-toolbar.txt");
+        let defaults = [
+            Icon::Capture,
+            Icon::Ocr,
+            Icon::Qr,
+            Icon::Pin,
+            Icon::Settings,
+        ];
+        fs::write(&path, "Qr History PinClipboard Pin Ocr Qr Settings Capture").unwrap();
+        assert_eq!(
+            load(&path, &defaults).unwrap(),
+            [
+                Icon::Qr,
+                Icon::Pin,
+                Icon::Ocr,
+                Icon::Settings,
+                Icon::Capture
+            ],
+        );
+    }
+
+    #[test]
     fn a_new_saved_order_supersedes_a_failed_local_move() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("order.txt");

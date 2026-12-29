@@ -11,7 +11,6 @@ pub(crate) enum Request {
     Menu(i32),
     Region(Region),
     Keys(Box<Keys>),
-    History(bool),
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]

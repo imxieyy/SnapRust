@@ -20,7 +20,6 @@ typedef NS_ENUM(NSUInteger, SRDesktopRole) {
 
 static const SRMenuCommand commandForKey[] = {
     [SRCaptureKey] = SRMenuCapture,
-    [SRClipboardKey] = SRMenuPinClipboard,
     [SRToggleKey] = SRMenuTogglePins,
     [SROCRKey] = SRMenuOCR,
     [SRAnnotateKey] = SRMenuAnnotate,
@@ -31,7 +30,6 @@ static const SRMenuCommand commandForKey[] = {
     [SRColorKey] = SRMenuColor,
     [SRQRKey] = SRMenuQR,
     [SRScrollKey] = SRMenuScroll,
-    [SRHistoryKey] = SRMenuHistory,
 };
 
 @interface SRDesktop : NSObject <SRShortcutTarget>
@@ -43,6 +41,7 @@ static const SRMenuCommand commandForKey[] = {
 - (void)offerRecoveryMenu;
 - (void)updatePinMenu:(NSUInteger)count hidden:(BOOL)hidden;
 - (void)applyGlobalKeys:(NSString *)snapshot;
+- (NSMenu *)statusMenu;
 - (NSMenu *)moreToolsMenu;
 - (void)showSettings:(id)sender;
 @end
@@ -50,59 +49,56 @@ static const SRMenuCommand commandForKey[] = {
 @implementation SRDesktop {
     NSStatusItem *_status;
     SRShortcutSettings *_settings;
-    NSMenuItem *_clipboard;
     NSMenuItem *_visibility;
     NSMenuItem *_closeAll;
 }
 
-- (void)install:(SRDesktopRole)role {
-    _role = role;
+- (NSMenu *)statusMenu {
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"SnapRust"];
     menu.autoenablesItems = NO;
-
-    NSMenuItem *capture = SRAddMenuItem(menu, @"截图（自由框选）", @"viewfinder", self, @selector(keyItem:));
-    _clipboard = SRAddMenuItem(menu, @"剪贴板贴图", @"pin", self, @selector(keyItem:));
+    if (_role == SRResidentDesktop) {
+        [self addAction:SRCaptureKey toMenu:menu title:@"截图（自由框选）" symbol:@"viewfinder"];
+        [self addAction:SRFullKey toMenu:menu title:@"全屏截图" symbol:@"display"];
+        [self addAction:SROCRKey toMenu:menu title:@"OCR 识别文字" symbol:@"text.viewfinder"];
+        [self addAction:SRQRKey toMenu:menu title:@"识别二维码" symbol:@"qrcode.viewfinder"];
+        [menu addItem:NSMenuItem.separatorItem];
+    }
     _visibility = SRAddMenuItem(menu, @"隐藏全部贴图", @"eye.slash", self, @selector(keyItem:));
-    capture.tag = SRCaptureKey;
-    _clipboard.tag = SRClipboardKey;
     _visibility.tag = SRToggleKey;
     _closeAll = SRAddMenuItem(menu, @"关闭全部贴图", @"xmark.rectangle", self, @selector(closeAll:));
     [self updatePinMenu:0 hidden:NO];
-    if (role != SRResidentDesktop) {
-        _pins = [SRPinController new];
-        __weak SRDesktop *owner = self;
-        _pins.onChange = ^(NSUInteger count, BOOL hidden, BOOL busy) {
-            [owner updatePinMenu:count hidden:hidden];
-            if (role == SRSessionDesktop) sr_session_pins_changed((uint32_t)count, hidden, busy);
-        };
-        [_pins observeScreens];
-    }
-
-    // A session copies the pin menu items into its More menu. Only the
-    // resident may read system registrations or acquire Carbon handles.
-    if (role == SRSessionDesktop) {
-        _shortcuts = [[SRShortcuts alloc] initWithDefaults:nil];
-        return;
-    }
-    _shortcuts = [SRShortcuts new];
-    _status = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
-    _status.button.image = SRStatusIcon();
-    _status.button.toolTip = _status.button.image.accessibilityDescription;
+    if (_role == SRSessionDesktop) return menu;
 
     [menu addItem:NSMenuItem.separatorItem];
-    NSMenu *history = [[NSMenu alloc] initWithTitle:@"截图历史"];
-    history.autoenablesItems = NO;
-    SRAddMenuItem(menu, @"截图历史", @"clock", nil, NULL).submenu = history;
-    NSMenuItem *viewHistory = SRAddMenuItem(history, @"查看历史…", @"clock", self, @selector(command:));
-    viewHistory.tag = SRMenuHistory;
-    [_shortcuts installWithTarget:self capture:capture clipboard:_clipboard
-                        visibility:_visibility history:viewHistory];
-    SRAddMenuItem(history, @"记录截图历史（仅本次运行）", nil, self, @selector(command:)).tag = SRMenuToggleHistory;
-    SRAddMenuItem(history, @"清空历史", @"trash", self, @selector(command:)).tag = SRMenuClearHistory;
     SRAddMenuItem(menu, @"设置…", @"gearshape", self, @selector(showSettings:));
     SRAddMenuItem(menu, @"打开 SnapRust", @"macwindow", self, @selector(command:)).tag = SRMenuHome;
     [menu addItem:NSMenuItem.separatorItem];
     SRAddMenuItem(menu, @"退出 SnapRust", @"power", self, @selector(command:)).tag = SRMenuQuit;
+    return menu;
+}
+
+- (void)install:(SRDesktopRole)role {
+    _role = role;
+    NSMenu *menu = [self statusMenu];
+    // A session copies its pin controls into the More menu. Only the
+    // resident may read system registrations or acquire Carbon handles.
+    if (role == SRSessionDesktop) {
+        _shortcuts = [[SRShortcuts alloc] initWithDefaults:nil];
+        _pins = [SRPinController new];
+        __weak SRDesktop *owner = self;
+        _pins.onChange = ^(NSUInteger count, BOOL hidden, BOOL busy) {
+            [owner updatePinMenu:count hidden:hidden];
+            sr_session_pins_changed((uint32_t)count, hidden, busy);
+        };
+        [_pins observeScreens];
+        return;
+    }
+    _shortcuts = [SRShortcuts new];
+    [_shortcuts installWithTarget:self menu:menu keyAction:@selector(keyItem:)];
+    _status = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+    _status.button.image = SRStatusIcon();
+    _status.button.toolTip = _status.button.image.accessibilityDescription;
+    // AppKit tracks both primary and secondary clicks on this menu.
     _status.menu = menu;
 }
 
@@ -130,7 +126,6 @@ static const SRMenuCommand commandForKey[] = {
 
 - (void)applyGlobalKeys:(NSString *)snapshot {
     if (_role != SRSessionDesktop || ![_shortcuts applySnapshot:snapshot]) return;
-    SRDisplayChord(_clipboard, [_shortcuts activeBindingAtIndex:SRClipboardKey]);
     SRDisplayChord(_visibility, [_shortcuts activeBindingAtIndex:SRToggleKey]);
 }
 
@@ -163,18 +158,15 @@ static const SRMenuCommand commandForKey[] = {
     menu.autoenablesItems = NO;
     // Copy the current labels, enabled states and registered shortcuts.
     // An NSMenuItem cannot belong to two menus at the same time.
-    for (NSMenuItem *source in @[_clipboard, _visibility]) {
-        NSMenuItem *item = [source copy];
-        item.target = self;
-        [menu addItem:item];
-    }
+    NSMenuItem *visibility = [_visibility copy];
+    visibility.target = self;
+    [menu addItem:visibility];
     [menu addItem:NSMenuItem.separatorItem];
     [self addAction:SRFullKey toMenu:menu title:@"全屏截图" symbol:@"display"];
     [self addAction:SRColorKey toMenu:menu title:@"屏幕取色" symbol:@"eyedropper"];
     [self addAction:SRQRKey toMenu:menu title:@"识别二维码" symbol:@"qrcode.viewfinder"];
     [self addAction:SRScrollKey toMenu:menu title:@"长截图" symbol:@"arrow.up.and.down.square"];
     [menu addItem:NSMenuItem.separatorItem];
-    [self addAction:SRHistoryKey toMenu:menu title:@"截图历史" symbol:@"clock"];
     SRAddMenuItem(menu, @"示例练习", @"photo", self, @selector(command:)).tag = SRMenuPractice;
 
     [menu addItem:NSMenuItem.separatorItem];
@@ -200,9 +192,6 @@ static const SRMenuCommand commandForKey[] = {
 }
 
 - (void)command:(NSMenuItem *)item {
-    if (item.tag == SRMenuToggleHistory) {
-        item.state = item.state == NSControlStateValueOn ? NSControlStateValueOff : NSControlStateValueOn;
-    }
     sr_command((int)item.tag);
 }
 
@@ -223,9 +212,8 @@ static const SRMenuCommand commandForKey[] = {
 }
 
 - (void)runAction:(SRShortcutAction)action {
-    if (_pins && action == SRClipboardKey) [_pins pinClipboard];
-    else if (_pins && action == SRToggleKey) [_pins toggleVisibility];
-    else if (action <= SRHistoryKey) {
+    if (_pins && action == SRToggleKey) [_pins toggleVisibility];
+    else if (action < sizeof(commandForKey) / sizeof(commandForKey[0])) {
         [_pins dismissToast];
         sr_command(commandForKey[action]);
     }
@@ -315,7 +303,7 @@ static NSRect SRPinFrame(NSRect display, double x, double y, double width, doubl
     return NSMakeRect(NSMinX(display) + x, NSMaxY(display) - y - height, width, height);
 }
 
-// False leaves the editor and history untouched. A disconnected display must
+// False leaves the editor untouched. A disconnected display must
 // never redirect the selected pixels to another screen without user intent.
 bool sr_pin(CGDataProviderRef provider, uint32_t w, uint32_t h, bool bgra, uint32_t display_id,
             double x, double y, double point_width, double point_height, void *sourceView) {
@@ -339,8 +327,6 @@ bool sr_pin(CGDataProviderRef provider, uint32_t w, uint32_t h, bool bgra, uint3
     CGImageRelease(image);
     return shown;
 }
-
-void sr_pin_clipboard(void) { [desktop.pins pinClipboard]; }
 
 void sr_toggle_pins(void) { [desktop.pins toggleVisibility]; }
 

@@ -5,7 +5,6 @@ use super::{ScreenRequest, current, overlay_options};
 use crate::{
     capture::Capture,
     events::{self, Command, DialogResult, EditorReply, Event, Recognition, SessionId},
-    history::History,
     platform::{
         self,
         session::{self, DesktopEvent, Reply, Request},
@@ -67,10 +66,8 @@ fn start(cx: &mut App, is_session: bool) {
             match event {
                 Event::Command(command) => cx.update(|cx| app.handle_command(command, cx)),
                 Event::Captured(capture) => app.finish_capture(capture, cx).await,
-                Event::Remember(image) => app.history.remember(image),
-                Event::RememberLongPin(frame) => app.remember_long_pin(frame),
                 Event::Editor { session, reply } => {
-                    if matches!(reply, EditorReply::Exported { .. }) {
+                    if matches!(reply, EditorReply::Exported(_)) {
                         app.exports = app.exports.saturating_sub(1);
                     }
                     cx.update(|cx| app.route_reply(session, reply, cx))
@@ -98,7 +95,6 @@ fn start(cx: &mut App, is_session: bool) {
 
 #[derive(Default)]
 struct SnapRust {
-    history: History,
     request: ScreenRequest,
     session: SessionId,
     processed: u64,
@@ -108,24 +104,12 @@ struct SnapRust {
 }
 
 impl SnapRust {
-    // A direct long pin already owns its BGRA texture. Only an enabled
-    // history needs a separate RGBA picture for the history viewer.
-    fn remember_long_pin(&mut self, frame: crate::frame::FrozenFrame) {
-        if self.history.enabled() {
-            self.history
-                .remember(std::sync::Arc::new(frame.pixels().region(frame.bounds())));
-        }
-    }
-
     fn can_release(&self, cx: &AsyncApp) -> bool {
         !self.has_pending_work() && cx.update(|cx| cx.windows().is_empty())
     }
 
     fn has_pending_work(&self) -> bool {
-        self.pins_busy
-            || self.exports != 0
-            || (!self.detached && self.history.get(0).is_some())
-            || !matches!(self.request, ScreenRequest::Idle)
+        self.pins_busy || self.exports != 0 || !matches!(self.request, ScreenRequest::Idle)
     }
 
     fn session_event(&mut self, event: DesktopEvent, cx: &mut App) {
@@ -147,10 +131,6 @@ impl SnapRust {
                         keys.apply();
                         self.handle_command(Command::BindingsChanged, cx);
                     }
-                    Request::History(enable) if enable != self.history.enabled() => {
-                        self.handle_command(Command::ToggleHistory, cx);
-                    }
-                    Request::History(_) => {}
                 }
             }
             DesktopEvent::Pins {
@@ -209,22 +189,8 @@ impl SnapRust {
                     cx.quit();
                 }
             }
-            (Command::PinClipboard, _) => platform::pin_clipboard(),
             (Command::TogglePins, _) => platform::toggle_pins(),
             (Command::ClosePins, _) => session::close_pins(),
-            (Command::ClearHistory | Command::ToggleHistory, _) => {
-                if command == Command::ClearHistory {
-                    self.history.clear();
-                } else {
-                    self.history.toggle();
-                }
-                if let Some(home) = current::<Home>(cx) {
-                    let _ = home.update(cx, |view, window, cx| {
-                        view.clear(window);
-                        cx.notify();
-                    });
-                }
-            }
             (Command::BindingsChanged, editor) => {
                 if let Some(editor) = editor {
                     let _ = editor.update(cx, |view, _, cx| {
@@ -260,8 +226,7 @@ impl SnapRust {
             }
             (Command::RetryCapture, None) => session::reply(Reply::Retry),
             (Command::Settings, None) => session::reply(Reply::Settings),
-            (Command::History, None) => home::open(cx, Some(self.history.list())),
-            (Command::Home, None) => home::open(cx, None),
+            (Command::Home, None) => home::open(cx),
         }
     }
 
@@ -374,31 +339,6 @@ mod tests {
         app.exports = 1;
         assert!(app.has_pending_work());
         app.exports = 0;
-        assert!(!app.has_pending_work());
-    }
-
-    #[test]
-    fn long_pins_only_create_history_pixels_on_request() {
-        let mut app = SnapRust::default();
-        let pixels = image::RgbaImage::from_pixel(4, 64, image::Rgba([161, 12, 32, 255]));
-        let frame = crate::frame::FrozenFrame::from(pixels.clone());
-        app.remember_long_pin(frame.clone());
-        assert!(app.history.get(0).is_none());
-        app.history.toggle();
-        app.remember_long_pin(frame);
-        assert_eq!(app.history.get(0).unwrap().as_ref(), &pixels);
-    }
-
-    #[test]
-    fn history_survives_until_cleared_even_when_no_window_is_visible() {
-        let mut app = SnapRust::default();
-        app.history.toggle();
-        assert!(!app.has_pending_work());
-        app.history
-            .remember(std::sync::Arc::new(image::RgbaImage::new(4, 4)));
-        assert!(app.has_pending_work());
-        app.history.clear();
-        assert!(app.history.enabled());
         assert!(!app.has_pending_work());
     }
 }

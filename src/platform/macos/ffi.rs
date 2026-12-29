@@ -32,7 +32,6 @@ unsafe extern "C" {
     );
     pub(super) fn sr_more_tools(view: *mut c_void);
     pub(super) fn sr_show_settings();
-    pub(super) fn sr_pin_clipboard();
     pub(super) fn sr_toggle_pins();
     pub(super) fn sr_active_shortcut(index: i32) -> *const c_char;
     pub(super) fn sr_editor_preference(id: *const c_char) -> *const c_char;

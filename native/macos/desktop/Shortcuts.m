@@ -14,7 +14,6 @@ static const struct {
     __unsafe_unretained NSString *suggestion;
 } actions[] = {
     [SRCaptureKey]   = {@"capture",   @"自由截图",       @"ctrl-1",      @"ctrl-alt-2",     @""},
-    [SRClipboardKey] = {@"clipboard", @"剪贴板贴图",     @"shift-cmd-1", @"ctrl-alt-1",     @""},
     [SRToggleKey]    = {@"toggle",    @"隐藏或恢复贴图", @"ctrl-alt-h",  @"ctrl-alt-cmd-h", @""},
     [SROCRKey]       = {@"ocr",       @"OCR 识别文字",   @"", @"", @"ctrl-alt-o"},
     [SRAnnotateKey]  = {@"annotate",  @"文字标注",       @"", @"", @"ctrl-alt-t"},
@@ -25,7 +24,6 @@ static const struct {
     [SRColorKey]     = {@"color",     @"屏幕取色",       @"", @"", @"ctrl-alt-i"},
     [SRQRKey]        = {@"qr",        @"读取二维码",     @"", @"", @"ctrl-alt-q"},
     [SRScrollKey]    = {@"scroll",    @"长截图",         @"", @"", @"ctrl-alt-l"},
-    [SRHistoryKey]   = {@"history",   @"截图历史",       @"", @"", @"ctrl-alt-r"},
 };
 enum { actionCount = sizeof(actions) / sizeof(actions[0]), eventSignature = 0x5352504E };
 
@@ -292,16 +290,15 @@ static BOOL validChordOrEmpty(id value) {
     return YES;
 }
 
-- (void)installWithTarget:(id<SRShortcutTarget>)target
-                  capture:(NSMenuItem *)capture
-                clipboard:(NSMenuItem *)clipboard
-               visibility:(NSMenuItem *)visibility
-                  history:(NSMenuItem *)history {
+- (void)installWithTarget:(id<SRShortcutTarget>)target menu:(NSMenu *)menu keyAction:(SEL)keyAction {
     _target = target;
-    _items[SRCaptureKey] = capture;
-    _items[SRClipboardKey] = clipboard;
-    _items[SRToggleKey] = visibility;
-    _items[SRHistoryKey] = history;
+    // Other items use unrelated command tags. Only shortcut actions mirror
+    // the currently registered chord on install, reassignment and reset.
+    for (NSMenuItem *item in menu.itemArray) {
+        if (item.action == keyAction && (NSUInteger)item.tag < actionCount) {
+            _items[item.tag] = item;
+        }
+    }
     [self installHandler];
     [self bindAll];
 }

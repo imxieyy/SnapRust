@@ -3,7 +3,6 @@
 pub mod actions;
 pub mod annotations;
 pub mod frame;
-pub mod history;
 pub mod input;
 pub mod ocr;
 pub mod output;
@@ -12,5 +11,5 @@ pub mod reading;
 pub mod scroll;
 pub mod selection;
 
-/// A completed output can be held by a pin, history and an encoder at once.
+/// Pins and background encoders can share a completed image.
 pub type Picture = std::sync::Arc<image::RgbaImage>;

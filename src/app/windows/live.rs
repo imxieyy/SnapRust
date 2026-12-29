@@ -156,10 +156,8 @@ async fn measure(cx: &mut AsyncApp, events: &Events, host: &mut Host, round: u64
         .update(cx, |v, window, c| v.finish_with_pin(window, c))
         .map_err(|_| "pin_start")?;
     let pin_submitted = pin.elapsed();
-    let Ok(Event::Remember(image)) = events.try_recv() else {
-        return Err("pin_failed");
-    };
-    if image.dimensions() != (crop[2], crop[3]) || !windows::pin::confirm_live_paint() {
+    let image = windows::pin::painted_image().ok_or("pin_failed")?;
+    if image.dimensions() != (crop[2], crop[3]) {
         return Err("pin_paint");
     }
     let drawn = pin.elapsed();

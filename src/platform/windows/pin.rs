@@ -29,7 +29,6 @@ use windows_sys::{
     core::w,
 };
 
-const FOCUS: u32 = WM_APP + 20;
 const MK_CONTROL: usize = 8;
 
 struct Pin {
@@ -63,13 +62,13 @@ pub(crate) fn any() -> bool {
 }
 
 #[cfg(test)]
-pub(crate) fn confirm_live_paint() -> bool {
+pub(crate) fn painted_image() -> Option<Picture> {
     // A leftover pin from another round must not satisfy the diagnostic.
     let pin = PINS.with_borrow(|pins| match pins.as_slice() {
         [pin] => Some(pin.clone()),
         _ => None,
-    });
-    pin.is_some_and(|pin| tests::confirm_paint(&pin))
+    })?;
+    tests::confirm_paint(&pin).then(|| pin.image.clone())
 }
 
 #[cfg(test)]
@@ -151,25 +150,6 @@ pub(crate) fn pin(
     };
     PENDING.set(Some(Handoff { editor, pin: hwnd }));
     true
-}
-
-pub(crate) fn open_image(image: Picture) -> bool {
-    let Some(monitor) = Monitor::under_cursor() else {
-        return false;
-    };
-    let bounds = view::center(&image, monitor);
-    create_standalone(image, bounds).is_some()
-}
-
-// Clipboard and history commands have no editor. Let the initiating command
-// finish, but discard the activation request if focus changed during painting.
-fn create_standalone(image: Picture, bounds: view::Bounds) -> Option<HWND> {
-    // SAFETY: The foreground HWND is an identity token only. No borrowed
-    // data is dereferenced when the pin's UI thread processes the message.
-    let foreground = unsafe { GetForegroundWindow() };
-    let hwnd = create(image, bounds)?;
-    unsafe { PostMessageW(hwnd, FOCUS, 0, foreground as LPARAM) };
-    Some(hwnd)
 }
 
 fn create(image: Picture, [x, y, w, h]: view::Bounds) -> Option<HWND> {
@@ -358,7 +338,6 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             return DefWindowProcW(hwnd, msg, wp, lp);
         };
         match msg {
-            FOCUS if GetForegroundWindow() == lp as HWND => pin.focus(),
             WM_PAINT => pin.paint(),
             WM_CLOSE => pin.close(),
             WM_NCDESTROY => {

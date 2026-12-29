@@ -5,44 +5,41 @@ use crate::{
     ui::editor::StartMode,
 };
 
-// One-based SRMenuCommand values, also used for the private session pipe.
-// Never decode an arbitrary integer as a Rust enum.
-const MENU: &[Command] = &[
-    Command::Capture(StartMode::Select),
-    Command::History,
-    Command::ClearHistory,
-    Command::ToggleHistory,
-    Command::Quit,
-    Command::Home,
-    Command::Practice,
-    Command::Capture(StartMode::Full),
-    Command::Capture(StartMode::Color),
-    Command::Capture(StartMode::Qr),
-    Command::Capture(StartMode::Scroll),
-    Command::RetryCapture,
-    Command::Capture(StartMode::Ocr),
-    Command::Capture(StartMode::AnnotateText),
-    Command::Capture(StartMode::Pin),
-    Command::Capture(StartMode::Save),
-    Command::Capture(StartMode::Copy),
-    Command::BindingsChanged,
-    Command::PinClipboard,
-    Command::TogglePins,
-    Command::ClosePins,
-    Command::Settings,
+// SRMenuCommand values also travel over the private session pipe. Do not
+// renumber live commands or reuse retired tags for different operations.
+const MENU: &[(i32, Command)] = &[
+    (1, Command::Capture(StartMode::Select)),
+    (5, Command::Quit),
+    (6, Command::Home),
+    (7, Command::Practice),
+    (8, Command::Capture(StartMode::Full)),
+    (9, Command::Capture(StartMode::Color)),
+    (10, Command::Capture(StartMode::Qr)),
+    (11, Command::Capture(StartMode::Scroll)),
+    (12, Command::RetryCapture),
+    (13, Command::Capture(StartMode::Ocr)),
+    (14, Command::Capture(StartMode::AnnotateText)),
+    (15, Command::Capture(StartMode::Pin)),
+    (16, Command::Capture(StartMode::Save)),
+    (17, Command::Capture(StartMode::Copy)),
+    (18, Command::BindingsChanged),
+    (20, Command::TogglePins),
+    (21, Command::ClosePins),
+    (22, Command::Settings),
 ];
 
 impl Command {
     pub(super) fn from_menu(tag: i32) -> Option<Self> {
-        MENU.get(usize::try_from(tag).ok()?.checked_sub(1)?)
-            .copied()
+        MENU.iter()
+            .find(|(id, _)| *id == tag)
+            .map(|&(_, command)| command)
     }
 
     pub(super) fn menu_tag(self) -> i32 {
         MENU.iter()
-            .position(|cmd| *cmd == self)
-            .expect("every desktop command has a tag") as i32
-            + 1
+            .find(|(_, command)| *command == self)
+            .expect("every desktop command has a tag")
+            .0
     }
 }
 
@@ -116,12 +113,21 @@ mod tests {
             Command::from_menu(11),
             Some(Command::Capture(StartMode::Scroll))
         );
-        for (index, command) in MENU.iter().enumerate() {
-            assert_eq!(command.menu_tag(), index as i32 + 1);
-            assert_eq!(Command::from_menu(command.menu_tag()), Some(*command));
+        assert_eq!(
+            Command::from_menu(10),
+            Some(Command::Capture(StartMode::Qr))
+        );
+        assert_eq!(
+            Command::from_menu(13),
+            Some(Command::Capture(StartMode::Ocr))
+        );
+        for &(tag, command) in MENU {
+            assert_eq!(command.menu_tag(), tag);
+            assert_eq!(Command::from_menu(tag), Some(command));
         }
-        assert!(Command::from_menu(0).is_none());
-        assert!(Command::from_menu(-1).is_none());
+        for tag in [-1, 0, 2, 3, 4, 19, 23] {
+            assert_eq!(Command::from_menu(tag), None);
+        }
     }
 
     #[test]

@@ -11,7 +11,6 @@ use windows_sys::Win32::{
 #[repr(usize)]
 pub(crate) enum Global {
     Select,
-    PinClipboard,
     TogglePins,
     Ocr,
     AnnotateText,
@@ -22,13 +21,11 @@ pub(crate) enum Global {
     Color,
     Qr,
     Scroll,
-    History,
 }
 
 impl Global {
-    pub(super) const ALL: [Self; 13] = [
+    pub(super) const ALL: [Self; 11] = [
         Self::Select,
-        Self::PinClipboard,
         Self::TogglePins,
         Self::Ocr,
         Self::AnnotateText,
@@ -39,7 +36,6 @@ impl Global {
         Self::Color,
         Self::Qr,
         Self::Scroll,
-        Self::History,
     ];
 }
 
@@ -173,9 +169,9 @@ mod tests {
             .unwrap();
         let old = registry.slots;
         chords[0] = "ctrl-2".into();
-        chords[1] = "ctrl-alt-1".into();
+        chords[Global::TogglePins as usize] = "ctrl-alt-h".into();
         let mut released = Vec::new();
-        let busy = settings::global(&chords[1]).unwrap();
+        let busy = settings::global(&chords[Global::TogglePins as usize]).unwrap();
         assert_eq!(
             registry.update(
                 &chords,
@@ -183,7 +179,7 @@ mod tests {
                 |_, key| key != busy,
                 |id| released.push(id)
             ),
-            Err(Global::PinClipboard)
+            Err(Global::TogglePins)
         );
         assert_eq!(released, [2]);
         assert!(registry.slots == old);
@@ -191,7 +187,7 @@ mod tests {
             .update(&chords, &[], |_, key| key != busy, |id| released.push(id))
             .unwrap();
         assert_eq!(released, [2, 1]);
-        assert!(registry.slots[1].is_none());
+        assert!(registry.slots[Global::TogglePins as usize].is_none());
         assert_eq!(registry.lookup(1, (49 << 16) | 2), None);
         let live = registry.slots[0].unwrap().id as usize;
         assert_eq!(registry.lookup(live, (50 << 16) | 2), Some(Global::Select));
@@ -211,16 +207,16 @@ mod tests {
     fn reset_can_reuse_a_chord_and_retry_only_the_failed_slot() {
         let mut registry = Registry::default();
         let mut chords = Chords::default();
-        chords[8] = "ctrl-alt-h".into();
+        chords[Global::Full as usize] = "ctrl-alt-h".into();
         registry
             .update(&chords, &[], |_, _| true, |_| unreachable!())
             .unwrap();
-        chords.swap(8, 2);
+        chords.swap(Global::Full as usize, Global::TogglePins as usize);
         chords[0] = "ctrl-1".into();
         registry
             .update(&chords, &[], |_, _| false, |_| unreachable!())
             .unwrap();
-        assert_eq!(registry.slots[2].unwrap().id, 1);
+        assert_eq!(registry.slots[Global::TogglePins as usize].unwrap().id, 1);
         let mut calls = 0;
         registry
             .update(
@@ -235,6 +231,6 @@ mod tests {
             .unwrap();
         assert_eq!(calls, 1);
         assert!(registry.slots[0].is_some());
-        assert_eq!(registry.slots[2].unwrap().id, 1);
+        assert_eq!(registry.slots[Global::TogglePins as usize].unwrap().id, 1);
     }
 }

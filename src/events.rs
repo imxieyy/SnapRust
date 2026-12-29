@@ -1,10 +1,7 @@
 //! Native delegates and background tasks enqueue messages here. Only the
 //! application loop mutates GPUI state, after the native call has returned.
 
-use crate::{
-    capture::{Capture, Picture},
-    output::Export,
-};
+use crate::{capture::Capture, output::Export};
 use async_channel::{Receiver, Sender};
 pub use snaprust_core::actions::{DialogResult, Recognition, RecognitionKind};
 use std::sync::OnceLock;
@@ -19,12 +16,8 @@ pub enum Command {
     RetryCapture,
     BindingsChanged,
     Settings,
-    PinClipboard,
     TogglePins,
     ClosePins,
-    History,
-    ClearHistory,
-    ToggleHistory,
     Quit,
     Home,
     Practice,
@@ -32,25 +25,26 @@ pub enum Command {
 
 #[cfg(target_os = "macos")]
 impl Command {
-    /// Row in the native global shortcut preferences table (SRShortcutAction).
+    // Mirror SRShortcutAction once, independently of toolbar order and menu tags.
+    pub(crate) const GLOBAL_SHORTCUTS: &[Self] = &[
+        Self::Capture(StartMode::Select),
+        Self::TogglePins,
+        Self::Capture(StartMode::Ocr),
+        Self::Capture(StartMode::AnnotateText),
+        Self::Capture(StartMode::Pin),
+        Self::Capture(StartMode::Save),
+        Self::Capture(StartMode::Copy),
+        Self::Capture(StartMode::Full),
+        Self::Capture(StartMode::Color),
+        Self::Capture(StartMode::Qr),
+        Self::Capture(StartMode::Scroll),
+    ];
+
     pub fn shortcut_index(self) -> Option<i32> {
-        use StartMode::*;
-        Some(match self {
-            Self::Capture(Select) => 0,
-            Self::PinClipboard => 1,
-            Self::TogglePins => 2,
-            Self::Capture(Ocr) => 3,
-            Self::Capture(AnnotateText) => 4,
-            Self::Capture(Pin) => 5,
-            Self::Capture(Save) => 6,
-            Self::Capture(Copy) => 7,
-            Self::Capture(Full) => 8,
-            Self::Capture(Color) => 9,
-            Self::Capture(Qr) => 10,
-            Self::Capture(Scroll) => 11,
-            Self::History => 12,
-            _ => return None,
-        })
+        Self::GLOBAL_SHORTCUTS
+            .iter()
+            .position(|&item| item == self)
+            .map(|i| i as i32)
     }
 
     pub fn send(self) {
@@ -76,10 +70,7 @@ pub enum EditorReply {
     Recaptured(Option<Capture>),
     Recognition(Result<Recognition, String>),
     Dialog(DialogResult),
-    Exported {
-        image: Picture,
-        result: Result<Export, String>,
-    },
+    Exported(Result<Export, String>),
 }
 
 /// An editor and its dialogs share a session ID. Text selection uses the
@@ -115,8 +106,6 @@ pub enum Event {
     #[cfg(windows)]
     ShowResult(SessionId, crate::platform::DialogKind, String),
     #[cfg(windows)]
-    Pin(Picture),
-    #[cfg(windows)]
     PinExported(u64, Result<Export, String>),
     #[cfg(windows)]
     Frame(crate::platform::windows::FrameRequest),
@@ -124,9 +113,6 @@ pub enum Event {
         session: SessionId,
         reply: EditorReply,
     },
-    Remember(Picture),
-    #[cfg(target_os = "macos")]
-    RememberLongPin(crate::frame::FrozenFrame),
 }
 
 static EVENTS: OnceLock<Sender<Event>> = OnceLock::new();

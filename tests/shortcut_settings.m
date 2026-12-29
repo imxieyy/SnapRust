@@ -32,7 +32,7 @@ static NSMutableArray<NSNumber *> *selectionOrder, *launcherOrder, *toolbarRows;
 static BOOL failMove;
 
 static NSMutableArray<NSNumber *> *defaultOrder(bool launcher) {
-    return launcher ? [@[@0, @5, @(-1)] mutableCopy] : [@[@12, @1, @(-1)] mutableCopy];
+    return launcher ? [@[@(SRCaptureKey), @(SRPinKey), @(-1)] mutableCopy] : [@[@12, @1, @(-1)] mutableCopy];
 }
 
 int32_t sr_toolbar_load(bool launcher) {
@@ -103,9 +103,9 @@ const char *sr_editor_key_set(int index, const char *chord) {
 - (instancetype)init {
     self = [super init];
     if (!self) return nil;
-    _actionTitles = @[@"截图", @"剪贴板贴图", @"显示贴图", @"OCR", @"文字标注", @"贴图", @"保存",
-                      @"复制", @"全屏", @"取色", @"二维码", @"长截图", @"历史"];
-    _defaults = @[@"ctrl-1", @"shift-cmd-1", @"ctrl-alt-h", @"", @"", @"", @"", @"", @"", @"", @"", @"", @""];
+    _actionTitles = @[@"截图", @"显示贴图", @"OCR", @"文字标注", @"贴图", @"保存",
+                      @"复制", @"全屏", @"取色", @"二维码", @"长截图"];
+    _defaults = @[@"ctrl-1", @"ctrl-alt-h", @"", @"", @"", @"", @"", @"", @"", @"", @""];
     _keys = [_defaults mutableCopy];
     return self;
 }
@@ -237,7 +237,7 @@ static void testResetConflicts(void) {
 
 static void testSuggestionsAndIndividualReset(void) {
     selectGroup(1);
-    assert(NSMinY(button(SRFullKey).frame) < NSMinY(button(SRClipboardKey).frame));
+    assert(NSMinY(button(SRFullKey).frame) < NSMinY(button(SRPinKey).frame));
     NSUInteger before = changes;
     global.keys[SROCRKey] = @"ctrl-8";
     editor[1] = @"ctrl-alt-s";
