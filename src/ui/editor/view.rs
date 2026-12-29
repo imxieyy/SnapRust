@@ -1,6 +1,7 @@
 //! Draw the frozen screen, selection and transient controls in that order.
 //! The export path composites annotations separately, without editor controls.
 
+mod hints;
 mod magnifier;
 pub(super) mod toolbar;
 
@@ -461,8 +462,16 @@ impl Render for Editor {
         let bounds = viewport.bounds(crop);
         let choosing = self.crop.is_none() || self.drag.is_some();
         let mut view = self.selection_layer(screen, crop, bounds, &viewport);
-        if !choosing && self.draft.is_none() && self.state == EditorState::Ready {
-            view = view.child(self.toolbar(bounds, &viewport, window, cx));
+        if self.state == EditorState::Ready {
+            let mut occupied = None;
+            if !choosing && self.draft.is_none() {
+                let (toolbar, frame) = self.toolbar(bounds, &viewport, window, cx);
+                view = view.child(toolbar);
+                occupied = Some(frame);
+            }
+            if !self.capture.is_file() || self.reader.is_some() {
+                view = view.child(self.shortcut_strip(viewport.size, occupied));
+            }
         }
         if !self.notice.is_empty() {
             view = view.child(prompt(&self.notice));

@@ -4,6 +4,12 @@ use super::*;
 use crate::events::EditorReply;
 
 impl Editor {
+    pub fn check_shortcut_strip_selection(&self) {
+        let crop = self.crop.expect("selection under the shortcut strip");
+        assert_eq!(crop, [69, 1080, 188, 65]);
+        assert_eq!(*self.flattened(crop), self.capture.image.region(crop));
+    }
+
     pub fn check_region(&mut self, crop: Rect, window: &mut Window, cx: &mut Context<Self>) {
         assert_eq!(self.crop, Some(crop));
         assert_ne!(crop, self.full());

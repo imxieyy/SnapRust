@@ -174,7 +174,7 @@ impl Editor {
         viewport: &Viewport,
         window: &Window,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> (Div, Bounds<f32>) {
         let arranging = self.toolbar_order.editing();
         let show_options = !arranging && self.reader.is_none() && self.style_tool() != Tool::Select;
         let main = ToolRow::main(viewport.size.width);
@@ -270,19 +270,28 @@ impl Editor {
         } else {
             None
         };
+        let width = main.fixed_width() + placement.cell * main.count as f32;
+        let mut frame = Bounds::new(
+            gpui::point(placement.left, placement.top),
+            gpui::size(width, height),
+        );
         if let Some(tip) = tip {
+            frame = frame.union(&Bounds::new(
+                gpui::point(placement.left, placement.top + placement.tooltip_top),
+                gpui::size(width, 30.),
+            ));
             layer = layer.child(
                 hud()
                     .absolute()
                     .right_0()
-                    .max_w(px(main.fixed_width() + placement.cell * main.count as f32))
+                    .max_w(px(width))
                     .top(px(placement.tooltip_top))
                     .px(px(11.))
                     .py(px(5.))
                     .child(div().truncate().child(tip)),
             );
         }
-        layer
+        (layer, frame)
     }
 
     pub(in crate::ui::editor) fn arrange(

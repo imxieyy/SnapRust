@@ -39,15 +39,11 @@ pub(super) struct Reader {
     pending_copy_version: Option<i64>,
 }
 
-const HINT: &str = concat!(
-    "拖选文字 · ",
-    primary_label!("C"),
-    " 复制 · ",
-    primary_label!("A"),
-    " 全选 · Esc 返回"
-);
-
 impl Reader {
+    pub(super) fn has_text(&self) -> bool {
+        self.text.is_some()
+    }
+
     fn new(crop: Rect, layout_request: SessionId) -> Self {
         Self {
             crop,
@@ -128,7 +124,7 @@ impl Reader {
     fn finish_text_request(&mut self, text: String) -> &'static str {
         self.text = Some(text);
         match self.pending_copy_version.take() {
-            None => concat!(primary_label!("C"), " 复制所选文字 · Esc 返回"),
+            None => "",
             Some(version) if version != platform::clipboard_version() => {
                 concat!("剪贴板已变化，请再次按 ", primary_label!("C"))
             }
@@ -151,7 +147,7 @@ impl Reader {
             self.pending_copy_version = Some(version);
             "识别完成后将复制所选文字"
         } else {
-            HINT
+            "请先拖选需要复制的文字"
         }
     }
 }
@@ -190,7 +186,7 @@ impl Editor {
         self.crop = Some(crop);
         let token = request_id();
         let mut reader = Reader::new(crop, token);
-        self.notice = HINT.into();
+        self.notice.clear();
         reader.composite = self.recognize_crop(crop, RecognitionKind::Layout, token);
         self.reader = Some(reader);
     }

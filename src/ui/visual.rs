@@ -173,6 +173,24 @@ async fn exercise_editor(cx: &mut AsyncApp) {
         .unwrap();
     exercise_tools(test, cx);
     render(test, cx, "extra");
+
+    // Select the ticket, then start a new selection on the passive shortcut strip.
+    let shot = Capture::practice(0, [1120., 700.]);
+    let hints = cx
+        .open_window(options_for(1120., 700.), move |window, cx| {
+            cx.new(|cx| Editor::new(shot, 1, StartMode::Select, window, cx))
+        })
+        .await
+        .unwrap();
+    click(hints.into(), cx, 410., 305.);
+    dispatch(hints.into(), cx, down(40., 668.));
+    dispatch(hints.into(), cx, up(150., 630.));
+    hints
+        .update(cx, |view, window, _| {
+            view.check_shortcut_strip_selection();
+            window.remove_window();
+        })
+        .unwrap();
 }
 
 async fn exercise_modes(cx: &mut AsyncApp, events: &async_channel::Receiver<Event>) {

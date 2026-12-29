@@ -52,10 +52,11 @@ static HiddenPanel *start(void) {
 }
 
 static void mouse(HiddenPanel *panel, NSEventType type, CGFloat x, CGFloat y) {
-    NSEvent *event = [NSEvent mouseEventWithType:type location:NSMakePoint(x, 120 - y)
+    NSView *view = panel.contentView;
+    NSPoint location = [view convertPoint:NSMakePoint(x, y) toView:nil];
+    NSEvent *event = [NSEvent mouseEventWithType:type location:location
         modifierFlags:0 timestamp:1 windowNumber:panel.windowNumber context:nil
         eventNumber:0 clickCount:1 pressure:1];
-    NSView *view = panel.contentView;
     switch (type) {
         case NSEventTypeMouseMoved: [view mouseMoved:event]; break;
         case NSEventTypeLeftMouseDown: [view mouseDown:event]; break;
@@ -91,6 +92,55 @@ static void checkLabel(HiddenPanel *panel, CGRect region) {
         return;
     }
     abort();
+}
+
+static NSView *shortcutStrip(HiddenPanel *panel) {
+    for (NSView *part in panel.contentView.subviews) {
+        if ([part.identifier isEqualToString:@"picker-shortcuts"]) return part;
+    }
+    abort();
+}
+
+static BOOL displays(NSView *view, NSString *text) {
+    if ([view isKindOfClass:NSTextField.class] && [[(NSTextField *)view stringValue] isEqual:text]) return YES;
+    for (NSView *part in view.subviews) {
+        if (displays(part, text)) return YES;
+    }
+    return NO;
+}
+
+static void shortcutHelpDuringSelection(void) {
+    HiddenPanel *panel = start();
+    NSView *strip = shortcutStrip(panel);
+    NSRect home = strip.frame;
+    assert(!strip.hidden && NSMinX(home) == 16 && NSMaxY(home) == 104);
+    assert(displays(strip, @"⌘A") && displays(strip, @"Esc"));
+    assert(NSContainsRect(panel.contentView.bounds, home));
+    assert([panel.contentView hitTest:NSMakePoint(42, 90)] == panel.contentView);
+    mouse(panel, NSEventTypeLeftMouseDown, 140, 60);
+    mouse(panel, NSEventTypeLeftMouseDragged, 42, 90);
+    NSRect raised = strip.frame;
+    assert(!strip.hidden && NSMaxY(raised) < NSMinY(home));
+    mouse(panel, NSEventTypeLeftMouseDragged, 48, 87);
+    assert(NSEqualRects(strip.frame, raised));
+    mouse(panel, NSEventTypeLeftMouseDragged, 34, 29);
+    assert(!strip.hidden && NSEqualRects(strip.frame, home));
+    mouse(panel, NSEventTypeLeftMouseUp, 34, 29);
+    check(CGRectMake(34, 29, 106, 31));
+
+    panel = [[HiddenPanel alloc] initWithFrame:NSMakeRect(-4096, -3072, 720, 340)];
+    [panel beginWithWindows:@[] completion:^(CGRect region) { assert(CGRectIsNull(region)); }];
+    strip = shortcutStrip(panel);
+    assert(!strip.hidden && displays(strip, @"框选") && displays(strip, @"选窗口"));
+    assert(displays(strip, @"全屏") && displays(strip, @"取消"));
+    mouse(panel, NSEventTypeLeftMouseDown, 20, 308);
+    mouse(panel, NSEventTypeLeftMouseDragged, 71, 320);
+    assert(!strip.hidden);
+    for (NSView *part in panel.contentView.subviews) {
+        if ([part isKindOfClass:NSTextField.class]) assert(!NSIntersectsRect(part.frame, strip.frame));
+    }
+    key(panel, kVK_Escape, @"\x1b", 0);
+    assert(!panel.shown);
 }
 
 static BOOL isCyan(const uint8_t *pixel) {
@@ -280,6 +330,7 @@ static void probeCancelsEverySelection(void) {
 int main(void) {
     @autoreleasepool {
         [[NSApplication sharedApplication] setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        shortcutHelpDuringSelection();
         followPointer();
         dragAndClip();
         selectWindow();
@@ -287,7 +338,7 @@ int main(void) {
         measuredRegions();
         releaseAfterCancellation();
         probeCancelsEverySelection();
-        puts("PASS: live screenshot and OCR picker, full crosshair, reverse drag, clipping, windows, blank, full screen and cancellation");
+        puts("PASS: live screenshot and OCR picker, persistent shortcut strip, full crosshair, reverse drag, clipping, windows, blank, full screen and cancellation");
     }
     return 0;
 }

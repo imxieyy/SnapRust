@@ -23,6 +23,55 @@ static NSView *overlayPart(NSView *parent, CGFloat alpha) {
     return part;
 }
 
+// Only the live picker's own commands work before a region has been captured.
+// Build the keycaps once. Pointer motion only changes the strip's position.
+static NSView *shortcutStrip(NSRect bounds) {
+    const CGFloat height = 34, padding = 9, gap = 12, inset = 16;
+    const CGFloat available = NSWidth(bounds) - 2 * inset;
+    NSView *strip = [[NSView alloc] initWithFrame:NSZeroRect];
+    strip.wantsLayer = YES;
+    strip.layer.backgroundColor = [NSColor colorWithWhite:0.14 alpha:0.95].CGColor;
+    strip.layer.cornerRadius = 9;
+    strip.layer.borderWidth = 1;
+    strip.layer.borderColor = [NSColor colorWithWhite:1 alpha:0.18].CGColor;
+    strip.identifier = @"picker-shortcuts";
+
+    // Lay out from the right so a narrow display keeps Esc and ⌘A first.
+    NSArray *items = @[@[@"拖动", @"框选"], @[@"单击", @"选窗口"],
+                       @[@"⌘A", @"全屏"], @[@"Esc", @"取消"]];
+    CGFloat width = padding * 2;
+    for (NSArray<NSString *> *item in items.reverseObjectEnumerator) {
+        NSTextField *key = [NSTextField labelWithString:item.firstObject];
+        NSTextField *label = [NSTextField labelWithString:item.lastObject];
+        key.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+        label.font = [NSFont systemFontOfSize:12];
+        key.textColor = label.textColor = NSColor.whiteColor;
+        [key sizeToFit];
+        [label sizeToFit];
+        CGFloat keyWidth = ceil(NSWidth(key.frame)) + 10;
+        CGFloat itemWidth = keyWidth + 5 + ceil(NSWidth(label.frame));
+        CGFloat advance = itemWidth + (strip.subviews.count ? gap : 0);
+        if (width + advance > available) break;
+        width += advance;
+        NSRect frame = NSMakeRect(available - width + padding, 7, keyWidth, 20);
+        NSView *cap = [[NSView alloc] initWithFrame:frame];
+        cap.wantsLayer = YES;
+        cap.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:0.13].CGColor;
+        cap.layer.cornerRadius = 4;
+        [key setFrameOrigin:NSMakePoint(5, floor((20 - NSHeight(key.frame)) / 2))];
+        [label setFrameOrigin:NSMakePoint(NSMaxX(cap.frame) + 5, floor((height - NSHeight(label.frame)) / 2))];
+        [cap addSubview:key];
+        [strip addSubview:cap];
+        [strip addSubview:label];
+    }
+    for (NSView *part in strip.subviews) {
+        [part setFrameOrigin:NSMakePoint(NSMinX(part.frame) + width - available, NSMinY(part.frame))];
+    }
+    strip.frame = NSMakeRect(inset, NSHeight(bounds) - height - inset, width, height);
+    strip.hidden = strip.subviews.count == 0 || !NSContainsRect(bounds, strip.frame);
+    return strip;
+}
+
 // Move one small view with the pointer. Its four solid arms extend beyond
 // the ring to the panel edges without a full-screen bitmap or per-event drawing.
 static NSView *crosshairView(NSView *parent) {
@@ -65,6 +114,8 @@ static NSView *crosshairView(NSView *parent) {
     NSView *_top, *_bottom, *_left, *_right, *_outline;
     NSView *_crosshair;
     NSTextField *_dimensions;
+    NSView *_shortcuts;
+    NSRect _shortcutHome, _shortcutRaised;
     NSPoint _anchor;
     BOOL _pressed;
     CGRect _region;
@@ -92,6 +143,11 @@ static NSView *crosshairView(NSView *parent) {
     [self addSubview:_dimensions];
     // Near the top edge the dimensions can be inside the hovered window.
     _crosshair = crosshairView(self);
+    _shortcuts = shortcutStrip(self.bounds);
+    _shortcutHome = _shortcuts.frame;
+    _shortcutRaised = _shortcutHome;
+    _shortcutRaised.origin.y = MAX(0, NSMinY(_shortcutHome) - NSHeight(_shortcutHome) - 16);
+    [self addSubview:_shortcuts];
     [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
         options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
                 NSTrackingActiveAlways | NSTrackingInVisibleRect
@@ -128,10 +184,18 @@ static NSView *crosshairView(NSView *parent) {
     CGFloat x = MIN(NSMinX(region), w - label.width);
     CGFloat y = NSMinY(region) - label.height - 5;
     if (y < 0) y = MIN(NSMinY(region) + 5, h - label.height);
+    // A small selection in the lower-left corner still needs a readable size.
+    if (!_shortcuts.hidden && x < NSMaxX(_shortcutHome) + 5) {
+        y = MIN(y, MAX(0, NSMinY(_shortcutRaised) - label.height - 5));
+    }
     _dimensions.frame = (NSRect){NSMakePoint(x, y), label};
 }
 
 - (void)moveCrosshair:(NSPoint)point {
+    // Test the original location, not the moved strip, to avoid oscillation.
+    BOOL near = NSPointInRect(point, NSInsetRect(_shortcutHome, -12, -12));
+    NSRect hints = near ? _shortcutRaised : _shortcutHome;
+    if (!NSEqualRects(_shortcuts.frame, hints)) [_shortcuts setFrameOrigin:hints.origin];
     _crosshair.hidden = !NSPointInRect(point, self.bounds);
     if (_crosshair.hidden) return;
     NSRect bounds = _crosshair.bounds;
@@ -158,6 +222,7 @@ static NSView *crosshairView(NSView *parent) {
 
 - (void)mouseExited:(NSEvent *)event {
     _crosshair.hidden = YES;
+    [_shortcuts setFrameOrigin:_shortcutHome.origin];
     if (!_pressed) [self showRegion:CGRectNull];
 }
 

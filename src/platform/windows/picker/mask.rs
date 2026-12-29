@@ -23,6 +23,47 @@ pub(super) struct Mask {
     monitor: Monitor,
     last_frame: Option<Frame>,
     crosshair: Crosshair,
+    shortcuts: Option<ShortcutBar>,
+}
+
+// Cache the small label once. While visible, its buffer holds the mask pixels
+// underneath it, including any crosshair segment or size label.
+struct ShortcutBar {
+    bounds: RECT,
+    pixels: Vec<u32>,
+}
+
+impl ShortcutBar {
+    fn swap(&mut self, pixels: &mut [u32], stride: usize) {
+        let left = self.bounds.left as usize;
+        let width = self.bounds.right as usize - left;
+        let start = self.bounds.top as usize * stride;
+        for (row, label) in pixels[start..]
+            .chunks_exact_mut(stride)
+            .zip(self.pixels.chunks_exact_mut(width))
+        {
+            row[left..left + width].swap_with_slice(label);
+        }
+    }
+
+    fn slots(&self, height: i32) -> (i32, i32) {
+        let margin = self.bounds.left;
+        let h = self.bounds.bottom - self.bounds.top;
+        let home = height - margin - h;
+        (home, (home - h - 2 * margin).max(margin))
+    }
+
+    fn place(&mut self, height: i32, frame: Frame) {
+        let margin = self.bounds.left;
+        let h = self.bounds.bottom - self.bounds.top;
+        let (home, raised) = self.slots(height);
+        // Test the stationary slot, not the current one, to prevent flicker.
+        let near = frame.cursor.is_some_and(|[x, y]| {
+            (x as i32) < self.bounds.right + margin && y as i32 >= home - margin
+        });
+        self.bounds.top = if near { raised } else { home };
+        self.bounds.bottom = self.bounds.top + h;
+    }
 }
 
 impl Drop for Mask {
@@ -76,6 +117,7 @@ impl Mask {
                 monitor,
                 last_frame: None,
                 crosshair: Crosshair::default(),
+                shortcuts: None,
             };
             if bits.is_null() || bitmap.is_null() || SelectObject(dc, bitmap).is_null() {
                 return None;
@@ -103,6 +145,7 @@ impl Mask {
             }
             SetTextColor(dc, 0x00ffffff);
             SetBkMode(dc, TRANSPARENT as i32);
+            mask.shortcuts = mask.shortcut_bar();
             Some(mask)
         }
     }
@@ -121,16 +164,29 @@ impl Mask {
     fn render(&mut self, frame: Frame) {
         let stride = self.monitor.size[0] as usize;
         let mut crosshair = std::mem::take(&mut self.crosshair);
+        let mut shortcuts = self.shortcuts.take();
+        if self.last_frame.is_some()
+            && let Some(bar) = &mut shortcuts
+        {
+            bar.swap(self.pixels(), stride);
+        }
         if self.last_frame.is_some_and(|last| last.crop == frame.crop) {
-            // Moving over one window only changes two thin strips of the DIB.
+            // Reuse the dimmer, outline and size label on pointer-only updates.
             crosshair.erase(self.pixels());
         } else {
             let stroke = self.px(2) as usize;
             draw(self.pixels(), stride, frame.crop, stroke);
-            self.caption(frame.crop);
+            if let Some(crop) = frame.crop {
+                self.dimensions(crop, shortcuts.as_ref());
+            }
         }
         let (line, radius) = (self.px(1), self.px(7));
         crosshair.draw(self.pixels(), stride, frame.cursor, line, radius);
+        if let Some(bar) = &mut shortcuts {
+            bar.place(self.monitor.size[1] as i32, frame);
+            bar.swap(self.pixels(), stride);
+        }
+        self.shortcuts = shortcuts;
         self.crosshair = crosshair;
         self.last_frame = Some(frame);
     }
@@ -165,39 +221,75 @@ impl Mask {
         }
     }
 
-    fn caption(&mut self, crop: Option<Rect>) {
-        let [width, height] = self.monitor.size.map(|v| v as i32);
-        let text = match crop {
-            Some([_, _, w, h]) => format!("{w} × {h} px   ·   Ctrl+A 全屏   ·   Esc 取消"),
-            None => "拖动框选  ·  单击窗口  ·  Ctrl+A 全屏  ·  Esc 取消".into(),
-        };
-        let text: Vec<u16> = text.encode_utf16().collect();
-        let count = text.len() as i32;
+    fn label_width(&self, text: &[u16]) -> i32 {
         let mut extent = SIZE::default();
         // SAFETY: The UTF-16 slice and output size stay live during measurement.
-        unsafe { GetTextExtentPoint32W(self.dc, text.as_ptr(), count, &mut extent) };
-        let width_label = (extent.cx + self.px(22)).min(width);
-        let height_label = self.px(30).min(height);
-        let top = self.px(8);
-        let (x, y) = match crop {
-            Some([x, y, _, _]) => {
-                let y = y as i32;
-                let above = y - height_label - top;
-                (x as i32, if above >= 0 { above } else { y + top })
-            }
-            None => ((width - width_label) / 2, top * 2),
+        unsafe { GetTextExtentPoint32W(self.dc, text.as_ptr(), text.len() as i32, &mut extent) };
+        extent.cx + self.px(22)
+    }
+
+    fn shortcut_bar(&mut self) -> Option<ShortcutBar> {
+        let [width, height] = self.monitor.size.map(|v| v as i32);
+        let margin = self.px(16);
+        let h = self.px(34);
+        if height < 2 * margin + h {
+            return None;
+        }
+        let (text, w) = [
+            "拖动 框选   ·   单击 选窗口   ·   Ctrl+A 全屏   ·   Esc 取消",
+            "Ctrl+A 全屏   ·   Esc 取消",
+            "Esc 取消",
+        ]
+        .into_iter()
+        .find_map(|label| {
+            let text: Vec<u16> = label.encode_utf16().collect();
+            let w = self.label_width(&text);
+            (w <= width - 2 * margin).then_some((text, w))
+        })?;
+        let bounds = RECT {
+            left: margin,
+            top: height - margin - h,
+            right: margin + w,
+            bottom: height - margin,
         };
-        let left = x.min(width - width_label);
-        let top = y.min(height - height_label);
-        let mut bounds = RECT {
+        self.paint_label(bounds, &text);
+        let mut bar = ShortcutBar {
+            bounds,
+            pixels: vec![0; (w * h) as usize],
+        };
+        bar.swap(self.pixels(), width as usize);
+        Some(bar)
+    }
+
+    fn dimensions(&mut self, [x, y, w, h]: Rect, shortcuts: Option<&ShortcutBar>) {
+        let [width, height] = self.monitor.size.map(|v| v as i32);
+        let text: Vec<_> = format!("{w} × {h} px").encode_utf16().collect();
+        let width_label = self.label_width(&text).min(width);
+        let height_label = self.px(30).min(height);
+        let gap = self.px(8);
+        let above = y as i32 - height_label - gap;
+        let left = (x as i32).min(width - width_label);
+        // Keep the dimensions above both shortcut positions when selecting near
+        // the bottom left. Pointer-only moves won't need to rasterize them again.
+        let bottom = shortcuts
+            .filter(|bar| left < bar.bounds.right + gap)
+            .map_or(height, |bar| bar.slots(height).1 - gap);
+        let preferred = if above >= 0 { above } else { y as i32 + gap };
+        let top = preferred.min(bottom - height_label).max(0);
+        let bounds = RECT {
             left,
             top,
             right: left + width_label,
             bottom: top + height_label,
         };
-        let rows = (top * width) as usize..(bounds.bottom * width) as usize;
-        let cols = left as usize..bounds.right as usize;
-        for row in self.pixels()[rows.clone()].chunks_exact_mut(width as usize) {
+        self.paint_label(bounds, &text);
+    }
+
+    fn paint_label(&mut self, mut bounds: RECT, text: &[u16]) {
+        let width = self.monitor.size[0] as usize;
+        let rows = bounds.top as usize * width..bounds.bottom as usize * width;
+        let cols = bounds.left as usize..bounds.right as usize;
+        for row in self.pixels()[rows.clone()].chunks_exact_mut(width) {
             row[cols.clone()].fill(0xff172339);
         }
         // SAFETY: Clipped text is rendered only over the opaque label. GDI can
@@ -206,13 +298,13 @@ impl Mask {
             DrawTextW(
                 self.dc,
                 text.as_ptr(),
-                count,
+                text.len() as i32,
                 &mut bounds,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
             GdiFlush();
         }
-        for row in self.pixels()[rows].chunks_exact_mut(width as usize) {
+        for row in self.pixels()[rows].chunks_exact_mut(width) {
             for pixel in &mut row[cols.clone()] {
                 *pixel |= 0xff000000;
             }
@@ -260,8 +352,10 @@ mod tests {
         let window = Some([20, 60, 400, 200]);
         for (crop, cursor) in [
             (window, Some([160, 90])),
+            (window, Some([64, 270])), // Move the strip up, then back down.
             (window, Some([185, 190])),
             (Some([185, 190, 455, 130]), None),
+            (Some([40, 255, 470, 40]), Some([40, 255])),
             (Some([185, 190, 454, 129]), Some([639, 319])),
             (None, None),
         ] {
@@ -275,6 +369,41 @@ mod tests {
     }
 
     #[test]
+    fn shortcuts_follow_dpi_and_avoid_the_pointer_without_disappearing() {
+        for (width, dpi) in [(1280, 96), (640, 144), (480, 192)] {
+            let monitor = Monitor {
+                id: 1,
+                origin: [-1280, 0],
+                size: [width, 420],
+                dpi,
+            };
+            let mut mask = Mask::new(monitor).unwrap();
+            let margin = mask.px(16);
+            let mut positions = Vec::new();
+            for (crop, cursor) in [
+                (None, None),
+                (Some([0, 0, width, 420]), Some([40, 380])),
+                (Some([0, 0, width, 420]), Some([40, 385])),
+                (Some([0, 0, width, 420]), Some([40, 50])),
+            ] {
+                mask.render(Frame { crop, cursor });
+                let bar = mask.shortcuts.as_ref().unwrap().bounds;
+                assert_eq!(bar.left, margin);
+                assert!(bar.right <= width as i32 - margin);
+                assert_eq!(
+                    mask.pixels()[bar.top as usize * width as usize + bar.left as usize],
+                    0xff172339
+                );
+                positions.push(bar.bottom);
+            }
+            assert_eq!(positions[0], 420 - margin);
+            assert!(positions[1] < positions[0]);
+            assert_eq!(positions[1], positions[2]);
+            assert_eq!(positions[0], positions[3]);
+        }
+    }
+
+    #[test]
     fn native_label_preserves_alpha_on_a_synthetic_offscreen_bitmap() {
         let monitor = Monitor {
             id: 1,
@@ -284,8 +413,7 @@ mod tests {
         };
         let mut mask = Mask::new(monitor).unwrap();
         for crop in [None, Some([480, 1, 20, 20]), Some([0, 120, 400, 40])] {
-            draw(mask.pixels(), 500, crop, 3);
-            mask.caption(crop);
+            mask.render(Frame { crop, cursor: None });
             let pixels = mask.pixels();
             assert!(pixels.iter().all(|p| p >> 24 > 0));
             assert!(pixels.contains(&0xff172339));
