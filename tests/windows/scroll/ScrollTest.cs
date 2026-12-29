@@ -125,8 +125,9 @@ sealed class ScrollTest
             double dpi = Win.GetDpiForWindow(editor) / 96.0;
             if (doc.Width < 600 * dpi || crop.Right < 589 * dpi || crop.Bottom + 50 * dpi > doc.Height)
                 throw new Exception("Need space for a full toolbar below the selection");
-            // The 14th button is 127 logical pixels from the right edge.
-            int pos = XY(crop.Right - (int)Math.Round(127 * dpi), crop.Bottom + (int)Math.Round(29 * dpi));
+            // Scroll has eleven buttons and two dividers to its right on the full bar.
+            const int scrollFromRight = 6 + 11 * 32 + 2 * 9 + 16;
+            int pos = XY(crop.Right - (int)Math.Round(scrollFromRight * dpi), crop.Bottom + (int)Math.Round(29 * dpi));
             Drag(editor, pos, pos);
         }
         else if (!directScroll) Key(editor, 'L');

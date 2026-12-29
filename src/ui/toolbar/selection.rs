@@ -46,9 +46,10 @@ pub(in crate::ui) const MORE: Button = Button::new(Action::More, Icon::More, "�
 // Color picking is keyboard-only in the editor, but appears in key settings.
 pub(in crate::ui) const PICK: Button = Button::new(Action::Pick, Icon::ColorPicker, "取色并复制");
 
+// The bar ends at the selection's right edge, near the end of a typical drag.
 pub(in crate::ui) const BUTTONS: &[Button] = &[
-    PIN, COPY, SAVE, RECT, ELLIPSE, BRUSH, TEXT, ARROW, OCR, MOSAIC, SELECT, COVER, QR, SCROLL,
-    UNDO, REDO, CLOSE,
+    CLOSE, UNDO, REDO, COVER, QR, SCROLL, SELECT, MOSAIC, OCR, ARROW, TEXT, BRUSH, ELLIPSE, RECT,
+    SAVE, COPY, PIN,
 ];
 pub(in crate::ui) const DIRECT: &[Button] = &[PIN, COPY, SAVE, TEXT, OCR];
 

@@ -235,7 +235,7 @@ impl Editor {
         use crate::ui::{Icon, toolbar::selection::BUTTONS};
         let buttons = self.toolbar_order.buttons(BUTTONS);
         assert_eq!(
-            buttons[0].icon,
+            buttons.last().unwrap().icon,
             if moved { Icon::Rectangle } else { Icon::Pin }
         );
         assert!(!self.toolbar_order.editing());

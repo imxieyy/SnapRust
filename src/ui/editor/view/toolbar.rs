@@ -34,15 +34,15 @@ const PRIMARY_COUNT: usize = 11;
 // Dividers belong to fixed slots. Moving a button never changes the bar width.
 const FULL: ToolRow = ToolRow {
     count: BUTTONS.len(),
-    divider_before: &[3, 11, 14],
+    divider_before: &[3, 6, 14],
 };
 const PRIMARY: ToolRow = ToolRow {
     count: PRIMARY_COUNT + 1,
-    divider_before: &[3],
+    divider_before: &[9],
 };
 const EXTRA: ToolRow = ToolRow {
     count: BUTTONS.len() - PRIMARY_COUNT,
-    divider_before: &[3, 5],
+    divider_before: &[3],
 };
 
 fn button_rows(order: &Order, compact: bool) -> (Vec<Button>, Vec<Button>) {
@@ -50,27 +50,17 @@ fn button_rows(order: &Order, compact: bool) -> (Vec<Button>, Vec<Button>) {
     if !compact {
         return (buttons, vec![]);
     }
-    // Show the actual full order while arranging, including the second row.
-    // Normal compact use reserves space for all five direct actions.
-    let extra = if order.editing() {
-        buttons.split_off(PRIMARY_COUNT)
-    } else {
-        let mut free = PRIMARY_COUNT - DIRECT.len();
-        let mut extra = Vec::new();
-        buttons.retain(|button| {
-            if DIRECT.contains(button) {
-                return true;
-            }
-            if free > 0 {
-                free -= 1;
-                return true;
-            }
-            extra.push(*button);
-            false
-        });
-        extra
-    };
-    buttons.push(MORE);
+    // Fold from the left so the rightmost actions stay under the pointer.
+    // When arranging, show the exact saved order without promoting direct actions.
+    let mut extra = Vec::with_capacity(EXTRA.count);
+    buttons.retain(|button| {
+        if extra.len() == EXTRA.count || (!order.editing() && DIRECT.contains(button)) {
+            return true;
+        }
+        extra.push(*button);
+        false
+    });
+    buttons.insert(0, MORE);
     (buttons, extra)
 }
 
@@ -219,7 +209,10 @@ impl Editor {
             .gap(px(ROW_GAP))
             .child(self.tool_row(main, &buttons, selected, placement.cell, cx));
         if expanded {
-            layer = layer.child(self.tool_row(&EXTRA, &extra, selected, placement.cell, cx));
+            layer = layer.child(
+                self.tool_row(&EXTRA, &extra, selected, placement.cell, cx)
+                    .self_start(),
+            );
         } else if show_options {
             layer = layer.child(self.stroke_options(window, cx));
         }
@@ -504,8 +497,8 @@ mod tests {
     use gpui::{point, size};
 
     #[test]
-    fn both_layouts_start_with_the_same_actions_and_icons() {
-        let expected = [
+    fn both_layouts_keep_frequent_actions_at_the_right_edge() {
+        let from_right = [
             (Action::Pin, Icon::Pin),
             (Action::Copy, Icon::Copy),
             (Action::Save, Icon::Save),
@@ -522,14 +515,16 @@ mod tests {
         let (full, _) = button_rows(&order, false);
         let (primary, extra) = button_rows(&order, true);
         for row in [&full, &primary] {
-            for (button, pair) in row[..expected.len()].iter().zip(expected) {
+            for (button, pair) in row.iter().rev().zip(from_right) {
                 assert_eq!((button.action, button.icon), pair);
                 assert!(!button.label.is_empty());
             }
         }
-        assert_eq!(&primary[expected.len()..], &[MORE]);
-        assert_eq!(&full[expected.len()..], extra);
-        assert_eq!(extra, [COVER, QR, SCROLL, UNDO, REDO, CLOSE]);
+        assert_eq!(primary.len(), from_right.len() + 1);
+        assert_eq!(primary.first(), Some(&MORE));
+        assert_eq!(extra, [CLOSE, UNDO, REDO, COVER, QR, SCROLL]);
+        assert_eq!(&full[..extra.len()], extra);
+        assert_eq!(&full[extra.len()..], &primary[1..]);
     }
 
     #[test]
@@ -579,17 +574,19 @@ mod tests {
         order.select(REDO.icon);
         order.edit(Edit::Place(COPY.icon));
         let (full, _) = button_rows(&order, false);
-        assert_eq!(full.last(), Some(&PIN));
-        assert_eq!(full.first(), Some(&REDO));
+        assert_eq!(full.first(), Some(&PIN));
+        assert_eq!(full.last(), Some(&REDO));
         order.select(PIN.icon);
         let (sorting, overflow) = button_rows(&order, true);
-        assert_eq!(&sorting[..PRIMARY_COUNT], &full[..PRIMARY_COUNT]);
-        assert_eq!(overflow, &full[PRIMARY_COUNT..]);
+        assert_eq!(sorting.first(), Some(&MORE));
+        assert_eq!(overflow, &full[..EXTRA.count]);
+        assert_eq!(&sorting[1..], &full[EXTRA.count..]);
         order.dismiss();
         let (primary, extra) = button_rows(&order, true);
         assert!(DIRECT.iter().all(|b| primary.contains(b)));
-        assert_eq!(primary.last(), Some(&MORE));
-        assert_eq!(primary.first(), Some(&REDO));
+        assert_eq!(primary.first(), Some(&MORE));
+        assert_eq!(primary[1], PIN);
+        assert_eq!(primary.last(), Some(&REDO));
         for button in BUTTONS {
             assert_eq!(
                 primary

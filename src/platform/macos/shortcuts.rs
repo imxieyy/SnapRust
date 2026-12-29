@@ -237,7 +237,11 @@ mod tests {
                 rows.iter()
                     .any(|(label, index)| label == fixed && *index == -1)
             );
-            assert_eq!(rows[0].1, if launcher { 0 } else { 12 });
+            if launcher {
+                assert_eq!(rows[0].1, 0);
+            } else {
+                assert_eq!(rows.last().unwrap(), &("贴到桌面".to_owned(), 12));
+            }
             assert_eq!(sr_toolbar_item(count).shortcut, -1);
             assert!(!sr_toolbar_move(launcher, -1, 1).error.is_null());
             assert!(!sr_toolbar_move(launcher, 0, 5).error.is_null());

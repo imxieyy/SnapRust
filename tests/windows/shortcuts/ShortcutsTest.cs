@@ -14,8 +14,10 @@ sealed class ShortcutsTest
     const int Clear = 107, Record = 109, Suggest = 110, Fill = 111;
     const int Global = 120, Editor = 121, Guide = 122, Toolbar = 123;
     const int Up = 140, Down = 141, First = 142, Last = 143, DefaultOrder = 144;
-    const string DefaultTools = "Pin Copy Save Rectangle Ellipse Brush AnnotateText Arrow Ocr Mosaic Move Cover Qr Scroll Undo Redo Close";
-    const string TextFirst = "AnnotateText Pin Copy Save Rectangle Ellipse Brush Arrow Ocr Mosaic Move Cover Qr Scroll Undo Redo Close";
+    const string DefaultTools = "Close Undo Redo Cover Qr Scroll Move Mosaic Ocr Arrow AnnotateText Brush Ellipse Rectangle Save Copy Pin";
+    static readonly string TextFirst = "AnnotateText " + DefaultTools.Replace("AnnotateText ", "");
+    static readonly int TextRow = Array.IndexOf(DefaultTools.Split(' '), "AnnotateText");
+    static readonly int LastRow = DefaultTools.Split(' ').Length - 1;
     const int Command = 0x111, Click = 0xf5, KeyDown = 0x100;
     const int F13 = 0x7c, F14 = 0x7d, F15 = 0x7e, F16 = 0x7f, F19 = 0x82;
     const int GlobalOcrRow = 5, GlobalScrollRow = 6;
@@ -207,7 +209,7 @@ sealed class ShortcutsTest
     void ExerciseToolbarKeys()
     {
         // Both tabs must edit the same action even when the row numbers differ.
-        Select(1, "P");
+        Select(LastRow, "P");
         foreach (int id in new[] { Field, Apply, Record, Clear, Restore })
             Check(IsWindowVisible(Control(id)), "Missing toolbar shortcut control " + id);
         string idle = Text(Record);
@@ -216,26 +218,29 @@ sealed class ShortcutsTest
         Send(Control(Record), KeyDown, 27);
         Set("F18");
         Saved("pin=f18");
-        ToolAt(1, "贴到桌面", "F18", "P");
+        ToolAt(LastRow, "贴到桌面", "F18", "P");
         Press(Editor);
         Select(0, "F18");
         Press(Restore);
         Select(0, "P");
         Press(Toolbar);
-        ToolAt(1, "贴到桌面", "P", "P");
-        SelectRow(16); // Cancel is always Esc.
+        ToolAt(LastRow, "贴到桌面", "P", "P");
+        Check(File.ReadAllText(order).Trim() == TextFirst, "Shortcut edits rearranged the toolbar");
+        // Moving Text to the front pushed the fixed Cancel action down one row.
+        Select(1, "Esc");
         foreach (int id in new[] { Field, Apply, Record, Clear, Restore })
             Check(!IsWindowVisible(Control(id)) || !IsWindowEnabled(Control(id)),
                   "Fixed Escape action has an editable control " + id);
+        Press(Last);
+        ToolAt(LastRow, "取消", "Esc", "固定");
+        Check(!IsWindowEnabled(Control(Down)) && !IsWindowEnabled(Control(Last)),
+              "Unexpected move controls for last item");
         Press(First);
         ToolAt(0, "取消", "Esc", "固定");
         Check(!IsWindowEnabled(Control(Up)) && !IsWindowEnabled(Control(First)),
               "Unexpected move controls for first item");
-        Press(Last);
-        ToolAt(16, "取消", "Esc", "固定");
-        Check(!IsWindowEnabled(Control(Down)) && !IsWindowEnabled(Control(Last)),
-              "Unexpected move controls for last item");
-        Check(File.ReadAllText(order).Trim() == TextFirst, "Shortcut edits rearranged the toolbar");
+        Press(Down);
+        Check(File.ReadAllText(order).Trim() == TextFirst, "Cancel did not return to its saved position");
     }
 
     void ExerciseToolbar(bool restart)
@@ -248,29 +253,29 @@ sealed class ShortcutsTest
             Check(IsWindowVisible(Control(id)), "Missing toolbar action " + id);
         if (!restart)
         {
-            ToolAt(0, "贴到桌面", "P", "P");
-            ToolAt(6, "文字标注", "F17", "T");
-            // Simulate an editor saving a different order while this dialog is open.
-            Select(0, "P");
+            ToolAt(LastRow, "贴到桌面", "P", "P");
+            ToolAt(TextRow, "文字标注", "F17", "T");
+            // An external move changes the selected row's command before Down.
+            Select(TextRow, "F17");
             File.WriteAllText(order, TextFirst);
             Press(Down);
             Check(File.ReadAllText(order) == TextFirst, "A stale row overwrote a newer order");
             ToolAt(0, "文字标注", "F17", "T");
             Press(DefaultOrder);
-            Select(6, "F17");
-            MoveText(Up, 5);
-            MoveText(Down, 6);
-            MoveText(Last, 16);
+            Select(TextRow, "F17");
+            MoveText(Up, TextRow - 1);
+            MoveText(Down, TextRow);
+            MoveText(Last, LastRow);
             MoveText(First, 0);
         }
         ToolAt(0, "文字标注", "F17", "T");
-        ToolAt(1, "贴到桌面", "P", "P");
+        ToolAt(LastRow, "贴到桌面", "P", "P");
         Check(File.ReadAllText(order).Trim() == TextFirst, "Custom toolbar order did not persist");
         if (restart)
         {
             Press(DefaultOrder);
-            ToolAt(0, "贴到桌面", "P", "P");
-            ToolAt(6, "文字标注", "F17", "T");
+            ToolAt(LastRow, "贴到桌面", "P", "P");
+            ToolAt(TextRow, "文字标注", "F17", "T");
             Check(File.ReadAllText(order).Trim() == DefaultTools, "Default toolbar order was not saved");
         }
         Check(File.ReadAllText(config) == shortcuts, "Sorting changed shortcut preferences");

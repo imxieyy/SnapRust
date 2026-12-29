@@ -62,7 +62,7 @@ fn reorder_across_rows_without_activating_a_tool_then_restore() {
             })
             .unwrap();
         right_click(&mut cx, Icon::Rectangle);
-        click(&mut cx, "右移");
+        click(&mut cx, "左移");
         cx.simulate_keystrokes("escape");
         assert_eq!(cx.debug_bounds(Icon::Pin.id()), Some(start));
         right_click(&mut cx, Icon::Rectangle);

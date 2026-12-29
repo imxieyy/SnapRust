@@ -135,8 +135,8 @@ async fn exercise_editor(cx: &mut AsyncApp) {
             .await
             .unwrap();
         if name == "compact" {
-            // The twelfth cell opens the remaining six actions below the selection.
-            click(handle.into(), cx, 373., 389.);
+            // The leftmost cell opens the six overflow actions.
+            click(handle.into(), cx, 27., 389.);
             handle.update(cx, |v, _, _| v.check_more_open()).unwrap();
         }
         render(handle, cx, name);
@@ -528,10 +528,11 @@ fn verify_home(
     );
 }
 
-// Button centers in the 1120 × 700 ticket fixture, after the three output actions.
+// Button centers in the 1120 × 700 ticket fixture, aligned to the ticket's right edge.
 const TOOLBAR_Y: f32 = 554.;
-const RECTANGLE_X: f32 = 440.;
-const BRUSH_X: f32 = 504.;
+const PIN_X: f32 = 874.;
+const RECTANGLE_X: f32 = 769.;
+const BRUSH_X: f32 = 705.;
 
 fn exercise_tools(handle: WindowHandle<Editor>, cx: &mut AsyncApp) {
     let mut input = |event| dispatch(handle.into(), cx, event);
@@ -557,11 +558,11 @@ fn exercise_tools(handle: WindowHandle<Editor>, cx: &mut AsyncApp) {
         .unwrap();
 
     right_click(handle.into(), cx, RECTANGLE_X, TOOLBAR_Y);
-    click(handle.into(), cx, 334., TOOLBAR_Y);
+    click(handle.into(), cx, PIN_X, TOOLBAR_Y);
     handle
         .update(cx, |view, _, _| view.check_arrangement(true))
         .unwrap();
-    right_click(handle.into(), cx, 334., TOOLBAR_Y);
+    right_click(handle.into(), cx, PIN_X, TOOLBAR_Y);
     click(handle.into(), cx, RECTANGLE_X, TOOLBAR_Y);
     handle
         .update(cx, |view, _, _| view.check_arrangement(false))
