@@ -23,9 +23,47 @@ static NSView *overlayPart(NSView *parent, CGFloat alpha) {
     return part;
 }
 
+// Move one small view with the pointer. Its four solid arms extend beyond
+// the ring to the panel edges without a full-screen bitmap or per-event drawing.
+static NSView *crosshairView(NSView *parent) {
+    const CGFloat radius = 10, halfWidth = 1.5;
+    CGFloat w = NSWidth(parent.bounds), h = NSHeight(parent.bounds);
+    NSColor *cyan = [NSColor colorWithSRGBRed:50 / 255.0 green:213 / 255.0 blue:1 alpha:1];
+    NSColor *dark = [NSColor colorWithWhite:0.05 alpha:0.85];
+    NSView *view = overlayPart(parent, 0);
+    [view setFrameSize:NSMakeSize(2 * radius, 2 * radius)];
+    view.clipsToBounds = NO;
+    view.layer.masksToBounds = NO;
+    const CGRect arms[] = {
+        CGRectMake(-w, radius - halfWidth, w, 2 * halfWidth),
+        CGRectMake(2 * radius, radius - halfWidth, w, 2 * halfWidth),
+        CGRectMake(radius - halfWidth, -h, 2 * halfWidth, h),
+        CGRectMake(radius - halfWidth, 2 * radius, 2 * halfWidth, h),
+    };
+    for (NSUInteger i = 0; i < sizeof(arms) / sizeof(arms[0]); i++) {
+        CALayer *arm = [CALayer layer];
+        arm.frame = arms[i];
+        arm.backgroundColor = cyan.CGColor;
+        arm.borderColor = dark.CGColor;
+        arm.borderWidth = 1;
+        [view.layer addSublayer:arm];
+    }
+    // The inner seven points remain clear for the native cursor and target.
+    for (NSUInteger i = 0; i < 2; i++) {
+        CALayer *ring = [CALayer layer];
+        ring.frame = CGRectInset(view.bounds, i, i);
+        ring.cornerRadius = radius - i;
+        ring.borderColor = (i == 0 ? dark : cyan).CGColor;
+        ring.borderWidth = i == 0 ? 3 : 1;
+        [view.layer addSublayer:ring];
+    }
+    return view;
+}
+
 @implementation SRRegionView {
     NSArray<NSValue *> *_windows;
     NSView *_top, *_bottom, *_left, *_right, *_outline;
+    NSView *_crosshair;
     NSTextField *_dimensions;
     NSPoint _anchor;
     BOOL _pressed;
@@ -52,6 +90,8 @@ static NSView *overlayPart(NSView *parent, CGFloat alpha) {
     _dimensions.backgroundColor = [NSColor colorWithWhite:0.08 alpha:0.88];
     _dimensions.drawsBackground = YES;
     [self addSubview:_dimensions];
+    // Near the top edge the dimensions can be inside the hovered window.
+    _crosshair = crosshairView(self);
     [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
         options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
                 NSTrackingActiveAlways | NSTrackingInVisibleRect
@@ -91,7 +131,15 @@ static NSView *overlayPart(NSView *parent, CGFloat alpha) {
     _dimensions.frame = (NSRect){NSMakePoint(x, y), label};
 }
 
+- (void)moveCrosshair:(NSPoint)point {
+    _crosshair.hidden = !NSPointInRect(point, self.bounds);
+    if (_crosshair.hidden) return;
+    NSRect bounds = _crosshair.bounds;
+    [_crosshair setFrameOrigin:NSMakePoint(point.x - NSMidX(bounds), point.y - NSMidY(bounds))];
+}
+
 - (void)hoverAt:(NSPoint)point {
+    [self moveCrosshair:point];
     for (NSValue *window in _windows) {
         CGRect clipped = CGRectIntersection(self.bounds, window.rectValue);
         if (CGRectContainsPoint(clipped, point)) {
@@ -109,6 +157,7 @@ static NSView *overlayPart(NSView *parent, CGFloat alpha) {
 - (void)mouseEntered:(NSEvent *)event { [self mouseMoved:event]; }
 
 - (void)mouseExited:(NSEvent *)event {
+    _crosshair.hidden = YES;
     if (!_pressed) [self showRegion:CGRectNull];
 }
 
@@ -124,6 +173,7 @@ static NSView *overlayPart(NSView *parent, CGFloat alpha) {
     if (NSEqualPoints(_anchor, end)) {
         [self hoverAt:end];
     } else {
+        [self moveCrosshair:end];
         CGRect drag = CGRectMake(_anchor.x, _anchor.y, end.x - _anchor.x, end.y - _anchor.y);
         [self showRegion:CGRectIntersection(self.bounds, CGRectStandardize(drag))];
     }

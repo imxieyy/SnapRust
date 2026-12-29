@@ -33,16 +33,11 @@ impl Editor {
 
     fn fresh_mark(&self, window: &Window) -> Mark {
         let [x, y] = self.pointer;
-        let [_, r, g, b] = self.color.to_be_bytes();
-        let color = if self.tool == Tool::Cover {
-            [20, 25, 38]
-        } else {
-            [r, g, b]
-        };
+        let [_, r, g, b] = self.style_color().to_be_bytes();
         Mark {
             tool: self.tool,
             points: vec![[x as f32, y as f32]],
-            color,
+            color: [r, g, b],
             width: self.width * self.scale(window)[0],
             text: String::new(),
         }

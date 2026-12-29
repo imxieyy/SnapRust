@@ -1,6 +1,6 @@
 //! Only the picker artwork lives in this top-down BGRA bitmap. A nonzero
 //! alpha inside the outline keeps mouse hits on our window, not the desktop.
-use super::{Monitor, Rect};
+use super::{Frame, Monitor, Rect, crosshair::Crosshair};
 use std::ptr::null_mut;
 use windows_sys::{
     Win32::{
@@ -21,6 +21,8 @@ pub(super) struct Mask {
     font: HFONT,
     bits: *mut u32,
     monitor: Monitor,
+    last_frame: Option<Frame>,
+    crosshair: Crosshair,
 }
 
 impl Drop for Mask {
@@ -72,6 +74,8 @@ impl Mask {
                 bits: bits.cast(),
                 font: null_mut(),
                 monitor,
+                last_frame: None,
+                crosshair: Crosshair::default(),
             };
             if bits.is_null() || bitmap.is_null() || SelectObject(dc, bitmap).is_null() {
                 return None;
@@ -114,12 +118,27 @@ impl Mask {
         unsafe { std::slice::from_raw_parts_mut(self.bits, (w * h) as usize) }
     }
 
-    pub(super) fn present(&mut self, hwnd: HWND, crop: Option<Rect>) -> bool {
+    fn render(&mut self, frame: Frame) {
+        let stride = self.monitor.size[0] as usize;
+        let mut crosshair = std::mem::take(&mut self.crosshair);
+        if self.last_frame.is_some_and(|last| last.crop == frame.crop) {
+            // Moving over one window only changes two thin strips of the DIB.
+            crosshair.erase(self.pixels());
+        } else {
+            let stroke = self.px(2) as usize;
+            draw(self.pixels(), stride, frame.crop, stroke);
+            self.caption(frame.crop);
+        }
+        let (line, radius) = (self.px(1), self.px(7));
+        crosshair.draw(self.pixels(), stride, frame.cursor, line, radius);
+        self.crosshair = crosshair;
+        self.last_frame = Some(frame);
+    }
+
+    pub(super) fn present(&mut self, hwnd: HWND, frame: Frame) -> bool {
         let [x, y] = self.monitor.origin;
         let [w, h] = self.monitor.size;
-        let stroke = self.px(2) as usize;
-        draw(self.pixels(), w as usize, crop, stroke);
-        self.caption(crop);
+        self.render(frame);
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
@@ -228,6 +247,32 @@ fn draw(pixels: &mut [u32], stride: usize, crop: Option<Rect>, stroke: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_motion_and_drag_leave_no_trails_on_the_layered_mask() {
+        let monitor = Monitor {
+            id: 1,
+            origin: [-640, -160],
+            size: [640, 320],
+            dpi: 144,
+        };
+        let mut mask = Mask::new(monitor).unwrap();
+        let window = Some([20, 60, 400, 200]);
+        for (crop, cursor) in [
+            (window, Some([160, 90])),
+            (window, Some([185, 190])),
+            (Some([185, 190, 455, 130]), None),
+            (Some([185, 190, 454, 129]), Some([639, 319])),
+            (None, None),
+        ] {
+            let frame = Frame { crop, cursor };
+            mask.render(frame);
+            let mut fresh = Mask::new(monitor).unwrap();
+            fresh.render(frame);
+            assert!(mask.pixels() == fresh.pixels());
+            assert!(mask.pixels().iter().all(|pixel| pixel >> 24 != 0));
+        }
+    }
 
     #[test]
     fn native_label_preserves_alpha_on_a_synthetic_offscreen_bitmap() {

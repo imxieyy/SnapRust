@@ -121,6 +121,25 @@ impl Editor {
         assert_eq!(self.crop, Some([384, 180, 1152, 720]));
     }
 
+    pub fn check_cover_fill(&self) -> [u8; 3] {
+        let [mark] = self.annotations.marks() else {
+            panic!("expected one cover")
+        };
+        assert_eq!(mark.tool, Tool::Cover);
+        let [r, g, b] = mark.color;
+        // A subcrop within the cover must contain only fully opaque output pixels.
+        let image = self.flattened([840, 780, 240, 48]);
+        assert_eq!(image.dimensions(), (240, 48));
+        assert!(image.pixels().all(|p| p.0 == [r, g, b, 255]));
+        mark.color
+    }
+
+    pub fn check_cover_defaults(&self, expected: u32) {
+        assert_eq!(self.tool, Tool::Cover);
+        assert_eq!(self.style_color(), expected);
+        assert_eq!(self.color, 0xff5147);
+    }
+
     pub fn check_text_input(&self) {
         self.check_annotation_tool();
         assert!(self.pending_text.is_some() && !self.can_edit());

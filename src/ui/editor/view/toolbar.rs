@@ -5,7 +5,7 @@ use super::{ACCENT, Action, Editor, LABEL, SCREEN_MARGIN, Tool, Viewport, WHITE,
 use crate::{
     platform::keys::primary_label,
     ui::{
-        editor::bindings,
+        editor::{DEFAULT_COVER_COLOR, bindings},
         toolbar::{Edit, Order, selection::*},
     },
 };
@@ -22,6 +22,20 @@ const BAR_PADDING: f32 = 5.;
 const DIVIDER_MARGIN: f32 = 4.;
 const DIVIDER_WIDTH: f32 = 1.;
 const COLORS: [u32; 6] = [0xff5147, 0xffc439, 0x27d39b, 0x388aff, 0xffffff, 0x171d2b];
+const COVER_COLORS: [u32; 12] = [
+    0x000000,
+    DEFAULT_COVER_COLOR,
+    0x9299a5,
+    0xffffff,
+    0xff5147,
+    0xff9138,
+    0xffc439,
+    0x27d39b,
+    0x32d5ff,
+    0x388aff,
+    0xa579ff,
+    0xff6399,
+];
 const WIDTHS: [f32; 4] = [1.5, 3., 5., 8.];
 
 struct ToolRow {
@@ -162,9 +176,7 @@ impl Editor {
         cx: &Context<Self>,
     ) -> Div {
         let arranging = self.toolbar_order.editing();
-        let show_options = !arranging
-            && self.reader.is_none()
-            && !matches!(self.style_tool(), Tool::Select | Tool::Cover);
+        let show_options = !arranging && self.reader.is_none() && self.style_tool() != Tool::Select;
         let main = ToolRow::main(viewport.size.width);
         let (buttons, extra) = button_rows(&self.toolbar_order, main.has_more());
         let expanded = (self.more || arranging) && main.has_more();
@@ -214,7 +226,7 @@ impl Editor {
                     .self_start(),
             );
         } else if show_options {
-            layer = layer.child(self.stroke_options(window, cx));
+            layer = layer.child(self.style_options(window, cx));
         }
         if let Some(icon) = self.toolbar_order.selected() {
             layer = layer.child(
@@ -429,31 +441,25 @@ impl Editor {
             .child(icon.element(color, 16.))
     }
 
-    fn stroke_options(&self, window: &Window, cx: &Context<Self>) -> Div {
+    fn style_options(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let tool = self.style_tool();
         let mut panel = hud()
             .px(px(8.))
             .h(px(PANEL_HEIGHT))
-            .gap(px(6.))
             .cursor_default()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
-        if self.style_tool() != Tool::Mosaic {
-            for (index, color) in COLORS.into_iter().enumerate() {
-                let border = if color == self.style_color() {
-                    0xffffffff
-                } else {
-                    0xffffff40
-                };
-                panel = panel.child(
-                    Self::option(("swatch", index), Action::Color(color), cx)
-                        .size(px(20.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(rgba(border))
-                        .child(div().size(px(14.)).rounded_full().bg(rgb(color))),
-                );
-            }
-            panel = panel.child(divider());
+        if tool == Tool::Cover {
+            // Give all 12 fills one row. Only the gaps shrink on narrow screens.
+            let available = window.viewport_size().width.as_f32() - 2. * SCREEN_MARGIN;
+            return panel
+                .w(px(available.min(324.)))
+                .justify_between()
+                .children(self.swatches(&COVER_COLORS, cx));
+        }
+        panel = panel.gap(px(6.));
+        if tool != Tool::Mosaic {
+            panel = panel.children(self.swatches(&COLORS, cx)).child(divider());
         }
         let active_width = self.style_width(window);
         for (index, width) in WIDTHS.into_iter().enumerate() {
@@ -471,6 +477,32 @@ impl Editor {
             );
         }
         panel
+    }
+
+    fn swatches<'a>(
+        &self,
+        colors: &'a [u32],
+        cx: &'a Context<Self>,
+    ) -> impl Iterator<Item = Stateful<Div>> + 'a {
+        let selected = self.style_color();
+        colors
+            .iter()
+            .copied()
+            .enumerate()
+            .map(move |(index, color)| {
+                let border = if color == selected {
+                    0xffffffff
+                } else {
+                    0xffffff40
+                };
+                Self::option(("swatch", index), Action::Color(color), cx)
+                    .aria_label(format!("#{color:06X}"))
+                    .size(px(20.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgba(border))
+                    .child(div().size(px(14.)).rounded_full().bg(rgb(color)))
+            })
     }
 
     fn option(id: impl Into<ElementId>, action: Action, cx: &Context<Self>) -> Stateful<Div> {

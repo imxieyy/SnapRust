@@ -2,6 +2,7 @@
 // Neither the window server's contents nor the system input queue are inspected.
 #import "../native/macos/OCRSelection.h"
 #import <Carbon/Carbon.h>
+#import <QuartzCore/QuartzCore.h>
 #include <assert.h>
 
 @interface SRSelectionPanel : NSPanel
@@ -90,6 +91,58 @@ static void checkLabel(HiddenPanel *panel, CGRect region) {
         return;
     }
     abort();
+}
+
+static BOOL isCyan(const uint8_t *pixel) {
+    return pixel[0] < 90 && pixel[1] > 190 && pixel[2] > 230 && pixel[3] > 240;
+}
+
+// Render just the hidden panel's layers at 2x. Check the actual guides reach
+// all four edges and keep the pointer hotspot clear, even over a window.
+static void checkGuides(HiddenPanel *panel, size_t x, size_t y, BOOL visible) {
+    enum { scale = 2, width = 200 * scale, height = 120 * scale };
+    NSView *view = panel.contentView;
+    [view layoutSubtreeIfNeeded];
+    [view displayIfNeeded];
+    [CATransaction flush];
+    CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef context = CGBitmapContextCreate(NULL, width, height, 8, width * 4, rgb,
+        kCGBitmapByteOrder32Big | kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(rgb);
+    assert(context);
+    CGContextTranslateCTM(context, 0, height);
+    CGContextScaleCTM(context, scale, -scale);
+    [view.layer renderInContext:context];
+    const uint8_t (*pixels)[width][4] = CGBitmapContextGetData(context);
+    x *= scale;
+    y *= scale;
+    assert(isCyan(pixels[y][0]) == visible && isCyan(pixels[y][width - 1]) == visible);
+    assert(isCyan(pixels[0][x]) == visible && isCyan(pixels[height - 1][x]) == visible);
+    assert(isCyan(pixels[y][x + 8 * scale]) == visible);
+    assert(!isCyan(pixels[y][x]));
+    CGContextRelease(context);
+}
+
+static void followPointer(void) {
+    HiddenPanel *panel = start();
+    checkGuides(panel, 70, 55, YES);
+    mouse(panel, NSEventTypeMouseMoved, 114, 70); // Same highlighted window.
+    checkGuides(panel, 114, 70, YES);
+    checkGuides(panel, 70, 55, NO);
+    checkLabel(panel, front());
+    NSEvent *exit = [NSEvent enterExitEventWithType:NSEventTypeMouseExited location:NSZeroPoint
+        modifierFlags:0 timestamp:1 windowNumber:panel.windowNumber context:nil
+        eventNumber:0 trackingNumber:0 userData:NULL];
+    [panel.contentView mouseExited:exit];
+    checkGuides(panel, 114, 70, NO);
+    // The back window touches the top edge, so its size label lies inside it.
+    mouse(panel, NSEventTypeMouseMoved, 42, 22);
+    checkGuides(panel, 42, 22, YES);
+    mouse(panel, NSEventTypeLeftMouseDown, 180, 10);
+    mouse(panel, NSEventTypeLeftMouseDragged, 29, 90);
+    checkGuides(panel, 29, 90, YES);
+    mouse(panel, NSEventTypeLeftMouseUp, 29, 90);
+    check(CGRectMake(29, 10, 151, 80));
 }
 
 static void dragAndClip(void) {
@@ -227,13 +280,14 @@ static void probeCancelsEverySelection(void) {
 int main(void) {
     @autoreleasepool {
         [[NSApplication sharedApplication] setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        followPointer();
         dragAndClip();
         selectWindow();
         cancelAndRestart();
         measuredRegions();
         releaseAfterCancellation();
         probeCancelsEverySelection();
-        puts("PASS: live screenshot and OCR picker, reverse drag, clipping, windows, blank, full screen and cancellation");
+        puts("PASS: live screenshot and OCR picker, full crosshair, reverse drag, clipping, windows, blank, full screen and cancellation");
     }
     return 0;
 }

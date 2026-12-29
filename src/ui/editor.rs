@@ -36,6 +36,9 @@ use snaprust_core::{
 };
 use std::sync::Arc;
 
+// Cover fills are independent from the shared pen, shape and text color.
+const DEFAULT_COVER_COLOR: u32 = 0x141926;
+
 #[derive(Clone, Copy, PartialEq)]
 enum EditorState {
     Ready,
@@ -72,6 +75,7 @@ pub struct Editor {
     // Strokes and inline text count as undo steps only after confirmation.
     tool: Tool,
     color: u32,
+    cover_color: u32,
     width: f32,
     annotations: Annotations,
     selected_mark: Option<usize>,
@@ -130,6 +134,7 @@ impl Editor {
             drag: None,
             tool: Tool::Select,
             color: 0xff5147,
+            cover_color: DEFAULT_COVER_COLOR,
             width: 3.,
             annotations: Annotations::default(),
             selected_mark: None,
@@ -333,12 +338,13 @@ impl Editor {
     // Apply the same opaque cover as a manual gesture to a test fixture.
     fn sample_cover(&mut self, [u, v, w, h]: Rect) {
         let [x, y, ..] = self.crop.unwrap();
-        let a = (x + u) as f32;
-        let b = (y + v) as f32;
+        let left = (x + u) as f32;
+        let top = (y + v) as f32;
+        let [_, r, g, b] = self.cover_color.to_be_bytes();
         self.annotations.commit(vec![Mark {
             tool: Tool::Cover,
-            points: vec![[a, b], [a + w as f32, b + h as f32]],
-            color: [20, 25, 38],
+            points: vec![[left, top], [left + w as f32, top + h as f32]],
+            color: [r, g, b],
             width: 1.,
             text: String::new(),
         }]);

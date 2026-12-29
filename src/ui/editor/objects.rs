@@ -27,10 +27,14 @@ impl Editor {
     }
 
     pub(super) fn style_color(&self) -> u32 {
-        self.selected().map_or(self.color, |mark| {
-            let [r, g, b] = mark.color;
-            u32::from_be_bytes([0, r, g, b])
-        })
+        match self.selected() {
+            Some(mark) => {
+                let [r, g, b] = mark.color;
+                u32::from_be_bytes([0, r, g, b])
+            }
+            None if self.tool == Tool::Cover => self.cover_color,
+            None => self.color,
+        }
     }
 
     pub(super) fn style_width(&self, window: &Window) -> f32 {
@@ -119,12 +123,11 @@ impl Editor {
     }
 
     pub(super) fn change_style(&mut self, action: Action, window: &Window) {
-        // Editing a previous object shouldn't change the defaults for the
-        // next drawing. Cover always retains its fully opaque fixed fill.
+        // Recoloring an existing object leaves the next drawing's defaults intact.
         if let Some(index) = self.selected_mark {
             let mut mark = self.annotations.marks()[index].clone();
             match action {
-                Action::Color(value) if !matches!(mark.tool, Tool::Cover | Tool::Mosaic) => {
+                Action::Color(value) if mark.tool != Tool::Mosaic => {
                     let [_, r, g, b] = value.to_be_bytes();
                     mark.color = [r, g, b];
                 }
@@ -138,6 +141,7 @@ impl Editor {
             }
         } else {
             match action {
+                Action::Color(color) if self.tool == Tool::Cover => self.cover_color = color,
                 Action::Color(color) => self.color = color,
                 Action::Width(width) => self.width = width,
                 _ => unreachable!(),

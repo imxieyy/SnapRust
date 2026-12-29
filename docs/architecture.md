@@ -23,7 +23,7 @@ SnapRust 在同一个 Cargo 工作区维护两个包。[snaprust-core](../crates
 
 1. [macOS 入口](../src/platform/macos/mod.rs) 区分菜单栏、界面、独立识别进程和诊断模式。[菜单栏进程](../src/platform/macos/session/resident.rs) 独占状态栏、全局快捷键和设置。[界面进程](../src/app/desktop.rs) 处理浮动工具栏、编辑器和贴图。只有「打开 SnapRust」命令会主动显示[浮动工具栏](../src/ui/home/launcher.rs)。
 2. 按 Control + 1 时，[原生快捷键](../native/macos/desktop/Shortcuts.m) 通过 [Desktop.m](../native/macos/Desktop.m) 调用 `sr_command`，Rust 将它转换为 `Command::Capture(StartMode::Select)`。点击浮动条的取景框也发送同一个命令。状态栏的「全屏截图」复用 `StartMode::Full`，直接截取鼠标所在的显示器并全选画面。其后的两个识别入口复用 OCR 和二维码命令，菜单显示当前生效的快捷键。
-3. 没有界面进程时，菜单栏进程直接显示透明框选层。用户仍在框选时，约 80 ms 后开始准备界面进程。按 Esc 取消时会停止准备或释放新进程。只有确认有效区域并检查权限后才发送显示器编号和两个逻辑矩形。界面进程复查显示器和已有授权后截取该区域。当界面进程已经存在时，`SnapRust::handle_command` 在已有编辑器时优先激活它。[StartMode::capture_request](../crates/snaprust-core/src/actions.rs) 供两端共用。只有整屏截图和取色使用 `FullDisplay`，其余入口先实时框选。macOS 独立 OCR 使用专用框选回调。自由框选和独立 OCR 共用[透明选区层](../native/macos/OCRSelection.m)。它只读取窗口位置，确认前不申请权限、不读取屏幕像素。取消时清空待处理请求。独立 OCR 的 `StandaloneOcr` 还会跟踪结果面板，直到关闭或失败。
+3. 没有界面进程时，菜单栏进程直接显示透明框选层。用户仍在框选时，约 80 ms 后开始准备界面进程。按 Esc 取消时会停止准备或释放新进程。只有确认有效区域并检查权限后才发送显示器编号和两个逻辑矩形。界面进程复查显示器和已有授权后截取该区域。当界面进程已经存在时，`SnapRust::handle_command` 在已有编辑器时优先激活它。[StartMode::capture_request](../crates/snaprust-core/src/actions.rs) 供两端共用。只有整屏截图和取色使用 `FullDisplay`，其余入口先实时框选。macOS 独立 OCR 使用专用框选回调。自由框选和独立 OCR 共用[透明选区层](../native/macos/OCRSelection.m)。面板显示前会读取指针位置，用四条带描边的图层和空心圆环标出十字线。同一窗口内移动时只需移动十字线视图，确认前不申请权限、不读取屏幕像素。取消时清空待处理请求。独立 OCR 的 `StandaloneOcr` 还会跟踪结果面板，直到关闭或失败。
 4. [Capture.m](../native/macos/Capture.m) 把确认的矩形换算为 ScreenCaptureKit 的 `sourceRect`，只截取对应像素，排除自己的窗口。[sr_captured](../src/platform/macos/callbacks.rs) 记录底图左上角和整个显示器的像素尺寸，优先创建共享底图。即使权限被拒绝，`finish_capture` 也会清空请求。
 5. `finish_capture` 把图像、窗口参数、会话编号和启动模式交给 [open_editor](../src/app.rs)，再由原生层把窗口放到目标显示器。`StartMode::editor_launch` 把已确认区域交给编辑器，保留原点。直接贴图、复制、保存、文字、扫码和长截图等操作等到 AppKit 在目标显示器上显示窗口，再由 `Presented` 回调触发一次。旧会话和重复回调不会启动动作。取消保存或输出失败后保留普通编辑状态。只有在 [pointer.rs](../src/ui/editor/pointer.rs) 确认的新范围超出已有像素时才进入 `Recapturing`。回调匹配会话、屏幕、尺寸和选区后更新底图，失败时恢复上次有效选区。
 6. 点击图钉或按 P，`Action::Pin` 调用 [pin_selection](../src/ui/editor/effects.rs)。`selection_or_target` 优先返回已确定的选区，否则取指针下的窗口，找不到窗口时使用已捕获图像的边界。贴图位置和[像素合成](../crates/snaprust-core/src/paint.rs) 共用这一次选区计算。[PinController.m](../native/macos/desktop/PinController.m) 创建贴图成功后，编辑器才关闭。
@@ -48,7 +48,7 @@ GPUI 的 `remove_window` 会安排稍后关闭原生窗口。如果在 Pin 的�
 
 1. [托盘](../src/platform/windows/tray.rs) 使用隐藏的顶层窗口接收热键与菜单事件。无参数启动时，常驻进程使用 GPUI 的无图形模式，负责热键、通知图标和设置。首次操作按需从同一可执行文件启动界面进程。两个进程通过继承的匿名管道传递命令、快捷键和状态，截图像素与识别结果保留在界面进程。单独打开 PNG 沿用单进程路径。
    界面进程在编辑器关闭后释放图形设备。无窗口、待处理截图、托盘 OCR 或贴图时启动一次性 4 秒计时。托盘仅在全部命令均获确认时接受空闲通知，关闭管道以结束该会话。若托盘意外断连而界面仍有工作，界面进程临时接管托盘，保护正在编辑的内容和隐藏贴图。
-2. [单屏选择层](../src/platform/windows/picker.rs) 只使用窗口矩形、指针和显示器信息绘制实时遮罩。确认时先销毁选择窗口，再通知 [桌面事件循环](../src/app/windows.rs)。取消会结束等待，不触发像素读取。
+2. [单屏选择层](../src/platform/windows/picker.rs) 只使用窗口矩形、指针和显示器信息绘制实时遮罩。[十字线](../src/platform/windows/picker/crosshair.rs)随指针更新，选区没变时只还原并重画辅助线覆盖的遮罩像素。确认时先销毁选择窗口，再通知 [桌面事件循环](../src/app/windows.rs)。取消会结束等待，不触发像素读取。
 3. [屏幕请求](../src/platform/windows/screen.rs) 保留原生显示器标识、虚拟桌面原点、物理尺寸和 DPI。后台等待桌面合成后再次校验目标，用 [GDI](../src/platform/windows/pixels.rs) 单次复制已确认区域，生成带显示器内偏移的 BGRA 底图。成功后用 `StartMode::Full` 选中这份底图。透明[编辑窗口](../src/platform/windows/overlay.rs) 客户区覆盖目标显示器，导出只使用底图和标注。
 4. 重新截取前必须匹配当前编辑会话和原显示器，再隐藏编辑器并读取目标区域。完成后恢复窗口，按会话编号投递 `EditorReply::Recaptured`。读取失败恢复上次有效选区，显示器失效时关闭编辑器。
 
@@ -117,7 +117,7 @@ macOS 的[快捷键设置](../native/macos/desktop/ShortcutSettings.m) 只在录
 
 `Rect` 的四个量按左、上、宽、高排列，右边界和下边界不包含在矩形中。两轴各自计算缩放比。例如 200 × 120 像素的图像占 100 × 60 逻辑点，选区 [50, 20, 60, 80] 的贴图位置与尺寸就是 [25, 10, 30, 40]。转换成 AppKit 坐标时还需要考虑显示器原点和 Y 轴方向。
 
-[Annotations](../crates/snaprust-core/src/annotations.rs) 按绘制顺序保存标注，以一次提交为单位撤销和重做。实色遮盖与马赛克由用户手动绘制，草稿仅参与预览。导出始终从原图合成，不包含工具栏、选区边框、缩放和面板透明度。[桌面合成入口](../src/paint.rs) 把平台的文字绘制函数传给[核心绘制逻辑](../crates/snaprust-core/src/paint.rs)，核心无需依赖系统字体接口。
+[Annotations](../crates/snaprust-core/src/annotations.rs) 按绘制顺序保存标注，以一次提交为单位撤销和重做。实色遮盖单独记录当前编辑器的填充色，与画笔颜色互不影响。修改已有遮盖框时只替换该标注的 RGB，合成始终写入不透明像素。导出始终从原图合成，不包含工具栏、选区边框、缩放和面板透明度。[桌面合成入口](../src/paint.rs) 把平台的文字绘制函数传给[核心绘制逻辑](../crates/snaprust-core/src/paint.rs)，核心无需依赖系统字体接口。
 
 [标注编辑](../src/ui/editor/objects.rs) 从最上层开始命中测试，空心形状只响应边线。蓝色调整点和白色选区手柄优先于标注本身。[MarkDrag](../crates/snaprust-core/src/annotations/geometry.rs) 根据按下时的原图坐标更新同一层，松开后记录一次替换，取消时恢复原值。重新输入文字时仅在预览中隐藏原文，确认后原位替换。修改、删除和撤销都会使合成预览与 OCR 缓存失效。
 

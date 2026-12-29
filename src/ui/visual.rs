@@ -50,7 +50,7 @@ pub fn run(cx: &mut App) {
         exercise_modes(cx, &events).await;
         exercise_region(cx, &events).await;
         println!(
-            "Status menu region, full screen, OCR and QR, 12 launcher actions, 10 editor modes, shortcut settings, region capture, toolbar sorting, shape edits, inline text re-editing, OCR, QR and long-image review checks passed."
+            "Status menu region, full screen, OCR and QR, 12 launcher actions, 10 editor modes, shortcut settings, region capture, toolbar sorting, 12 opaque cover colors, shape edits, inline text re-editing, OCR, QR and long-image review checks passed."
         );
         cx.update(|cx| cx.quit());
     })
@@ -118,7 +118,9 @@ async fn exercise_editor(cx: &mut AsyncApp) {
     for (name, selected, width, height) in [
         ("hover", false, 1120., 700.),
         ("editing", true, 1120., 700.),
+        ("cover", false, 1120., 700.),
         ("compact", true, 400., 480.),
+        ("cover-compact", true, 320., 480.),
     ] {
         let shot = Capture::practice(0, [width, height]);
         let handle = cx
@@ -134,7 +136,19 @@ async fn exercise_editor(cx: &mut AsyncApp) {
             )
             .await
             .unwrap();
-        if name == "compact" {
+        if name == "cover" {
+            exercise_cover(handle, cx);
+        } else if name == "cover-compact" {
+            // Open More, pick Cover and hit both ends of the narrow palette.
+            click(handle.into(), cx, 24., 389.);
+            click(handle.into(), cx, 105., 432.);
+            for (x, color) in [(25., 0x000000), (295., 0xff6399)] {
+                click(handle.into(), cx, x, 431.);
+                handle
+                    .update(cx, |v, _, _| v.check_cover_defaults(color))
+                    .unwrap();
+            }
+        } else if name == "compact" {
             // The leftmost cell opens the six overflow actions.
             click(handle.into(), cx, 27., 389.);
             handle.update(cx, |v, _, _| v.check_more_open()).unwrap();
@@ -533,6 +547,40 @@ const TOOLBAR_Y: f32 = 554.;
 const PIN_X: f32 = 874.;
 const RECTANGLE_X: f32 = 769.;
 const BRUSH_X: f32 = 705.;
+
+fn exercise_cover(handle: WindowHandle<Editor>, cx: &mut AsyncApp) {
+    let check = |cx: &mut AsyncApp| {
+        handle
+            .update(cx, |view, _, _| view.check_cover_fill())
+            .unwrap()
+    };
+    let window = handle.into();
+    click(window, cx, 410., 305.);
+    click(window, cx, 440., TOOLBAR_Y);
+    // Pick blue and drag backwards across the identifier on the test ticket.
+    click(window, cx, 825., 596.);
+    dispatch(window, cx, down(641., 490.));
+    dispatch(window, cx, up(475., 448.));
+    assert_eq!(check(cx), [0x38, 0x8a, 0xff]);
+    dispatch(window, cx, key("v"));
+    click(window, cx, 520., 470.);
+    let mut fills = Vec::new();
+    for i in 0..12 {
+        click(window, cx, 591. + 26. * i as f32, 596.);
+        let fill = check(cx);
+        assert!(!fills.contains(&fill));
+        fills.push(fill);
+    }
+    dispatch(window, cx, key("cmd-z"));
+    assert_eq!(check(cx), fills[10]);
+    dispatch(window, cx, key("cmd-shift-z"));
+    assert_eq!(check(cx), fills[11]);
+    dispatch(window, cx, key("x"));
+    handle
+        .update(cx, |view, _, _| view.check_cover_defaults(0x388aff))
+        .unwrap();
+    click(window, cx, 877., 596.);
+}
 
 fn exercise_tools(handle: WindowHandle<Editor>, cx: &mut AsyncApp) {
     let mut input = |event| dispatch(handle.into(), cx, event);
