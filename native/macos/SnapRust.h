@@ -10,7 +10,10 @@
 // A frame callback borrows its CGImage only until Rust has copied it.
 void sr_scroll_action(uint64_t token, bool finish);
 void sr_scroll_capture(uint64_t token, uint32_t display, uint32_t width, uint32_t height,
-                       const uint32_t crop[4]);
+                       const uint32_t crop[4], bool follow);
+// Main thread. Only the current long capture can own a live region sampler.
+void sr_scroll_stop_frames(uint64_t token);
+void sr_scroll_idle(uint64_t token);
 void sr_scroll_frame(uint64_t token, const void *image, uint32_t width, uint32_t height);
 
 // SnapRust's internal C interface. Rust declarations live in src/platform/macos/ffi.rs.

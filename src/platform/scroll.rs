@@ -12,6 +12,8 @@ use std::sync::{
 
 pub(crate) enum Signal {
     Frame(Option<RgbaImage>),
+    #[cfg(target_os = "macos")]
+    Idle,
     Finish,
     Cancel,
 }
@@ -52,6 +54,19 @@ pub(crate) fn action(token: u64, finish: bool) {
 
 pub(crate) fn frame(token: u64, image: Option<RgbaImage>) {
     deliver(token, Signal::Frame(image));
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn idle(token: u64) {
+    deliver(token, Signal::Idle);
+}
+
+// A short crop can scroll completely past a still capture during one swipe.
+// Bound the three BGRA stream buffers to about 24 MiB for large displays.
+pub(crate) fn follow_changes([_, _, width, height]: Rect) -> bool {
+    cfg!(target_os = "macos")
+        && height <= 1024
+        && u64::from(width) * u64::from(height) <= 2 * 1024 * 1024
 }
 
 /// Owned by the foreground editor task. Dropping the task also tears down
@@ -107,8 +122,8 @@ impl Session {
         false
     }
 
-    pub fn capture(&self) {
-        native::capture(self.token, self.display, self.screen, self.crop);
+    pub fn capture(&self, follow: bool) {
+        native::capture(self.token, self.display, self.screen, self.crop, follow);
     }
 
     pub fn update(&self, height: u32, status: Status) {
@@ -134,12 +149,28 @@ impl Drop for Session {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn live_sampling_is_limited_to_short_bounded_regions() {
+        assert!(follow_changes([1368, 1678, 2386, 364]));
+        assert!(follow_changes([0, 0, 2048, 1024]));
+        assert!(!follow_changes([0, 0, 2049, 1024]));
+        assert!(!follow_changes([0, 0, 120, 1025]));
+        assert!(!follow_changes([0, 0, 5120, 2880]));
+    }
+
     #[test]
     fn stale_frames_and_button_events_do_not_cross_sessions() {
         let (tx, rx) = async_channel::bounded(3);
         *ACTIVE.lock().unwrap() = Some((19, tx));
         frame(18, None);
         action(18, false);
+        #[cfg(target_os = "macos")]
+        {
+            idle(18);
+            idle(19);
+            assert!(matches!(rx.try_recv(), Ok(Signal::Idle)));
+        }
         action(19, true);
         assert!(matches!(rx.try_recv(), Ok(Signal::Finish)));
         assert!(rx.is_empty());

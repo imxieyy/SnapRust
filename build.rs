@@ -10,6 +10,7 @@ const SOURCES: &[&str] = &[
     "OCRSelection.m",
     "Sample.m",
     "ScrollCapture.m",
+    "ScrollFrames.m",
     "Text.m",
     "Vision.m",
     "VisionWorker.m",
@@ -37,6 +38,7 @@ const FRAMEWORKS: &[&str] = &[
     "IOSurface",
     "UniformTypeIdentifiers",
     "ScreenCaptureKit",
+    "VideoToolbox",
     "Vision",
     "QuartzCore",
 ];

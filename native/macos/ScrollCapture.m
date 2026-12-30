@@ -140,14 +140,15 @@ static SRScrollBar *activeBar;
     bar.layer.borderColor = [NSColor colorWithWhite:1 alpha:0.16].CGColor;
 
     _hint = [NSTextField labelWithString:@""];
-    _hint.frame = NSMakeRect(10, 11, 98, 18);
+    _hint.frame = NSMakeRect(10, 11, 90, 18);
     _hint.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
     [bar addSubview:_hint];
     _heightLabel = [NSTextField labelWithString:@""];
-    _heightLabel.frame = NSMakeRect(108, 11, 84, 18);
+    _heightLabel.frame = NSMakeRect(100, 11, 92, 18);
     _heightLabel.alignment = NSTextAlignmentRight;
     _heightLabel.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
-    _heightLabel.toolTip = @"已拼接的图片高度（像素）";
+    _heightLabel.textColor = NSColor.whiteColor;
+    _heightLabel.toolTip = @"当前图片高度（像素），拼接成功后会增加";
     [bar addSubview:_heightLabel];
 
     _cancel = [self button:@"xmark" hint:@"取消长截图  Esc" x:198 action:@selector(cancelOperation:)];
@@ -210,15 +211,15 @@ static SRScrollBar *activeBar;
     switch (status) {
         case SRScrollInitial: _hint.stringValue = @"向下滚动"; break;
         case SRScrollAppended: _hint.stringValue = @"继续向下滚动"; break;
-        case SRScrollMisaligned: _hint.stringValue = @"过快，向上回滚"; break;
+        case SRScrollMisaligned: _hint.stringValue = @"未对齐，请回滚"; break;
         case SRScrollLimit: _hint.stringValue = @"已达长度上限"; break;
         case SRScrollFinishing: _hint.stringValue = @"正在完成…"; break;
         default: return;
     }
     _hint.textColor = status == SRScrollMisaligned || status == SRScrollLimit
         ? NSColor.systemOrangeColor : NSColor.whiteColor;
-    _hint.toolTip = status == SRScrollMisaligned ? @"向上回滚一点，再缓慢向下滚动" : _hint.stringValue;
-    _heightLabel.stringValue = [NSString stringWithFormat:@"%u px", height];
+    _hint.toolTip = status == SRScrollMisaligned ? @"向上滚回上次拼接的位置，再缓慢向下滚动" : _hint.stringValue;
+    _heightLabel.stringValue = [NSString stringWithFormat:@"高度 %u px", height];
     if (status == SRScrollFinishing) [self lockControls];
 }
 

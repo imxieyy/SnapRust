@@ -4,7 +4,7 @@ use super::{Editor, EditorState, StartMode, Tool};
 use crate::{
     frame::FrozenFrame,
     paint::Rect,
-    platform::scroll::{Session, Signal, Status},
+    platform::scroll::{Session, Signal, Status, follow_changes},
 };
 use futures_lite::future;
 use gpui::{AsyncWindowContext, Context, Window};
@@ -190,9 +190,11 @@ async fn collect(
         return Outcome::original("无法创建长截图，请缩小选区。");
     };
     let mut status = Status::Initial;
+    let mut previous_miss = false;
     let mut last_change = Instant::now();
     let mut finishing = false;
-    let mut delay = Duration::from_millis(100);
+    let mut follow = follow_changes(crop);
+    let mut delay = Duration::from_millis(if follow { 16 } else { 100 });
     let message = 'capture: loop {
         if last_change.elapsed() >= IDLE_TIMEOUT {
             break "长时间没有新内容，已停止长截图。";
@@ -201,6 +203,8 @@ async fn collect(
             Some(Signal::Cancel) => return Outcome::original(""),
             Some(Signal::Finish) => finishing = true,
             Some(Signal::Frame(_)) => continue,
+            #[cfg(target_os = "macos")]
+            Some(Signal::Idle) => continue,
             None => {}
         }
         if status == Status::Limit {
@@ -212,12 +216,31 @@ async fn collect(
         if finishing {
             session.update(stitcher.height(), Status::Finishing);
         }
-        session.capture();
+        let live = follow && !final_sample;
+        session.capture(live);
         let frame = loop {
             match wait(session, cx, FRAME_TIMEOUT).await {
                 Some(Signal::Cancel) => return Outcome::original(""),
                 Some(Signal::Finish) => finishing = true,
                 Some(Signal::Frame(Some(image))) => break image,
+                #[cfg(target_os = "macos")]
+                Some(Signal::Idle) => {
+                    // A rejected frame may be followed by a completely
+                    // stationary page, with no second image to confirm it.
+                    if previous_miss && !finishing && status != Status::Misaligned {
+                        status = Status::Misaligned;
+                        session.update(stitcher.height(), status);
+                    }
+                    delay = Duration::ZERO;
+                    continue 'capture;
+                }
+                Some(Signal::Frame(None)) if live => {
+                    // Fall back to one-shot capture for the rest of this
+                    // session if the display cannot supply live region frames.
+                    follow = false;
+                    delay = next_delay(status, finishing, Duration::ZERO);
+                    continue 'capture;
+                }
                 Some(Signal::Frame(None)) | None => break 'capture CAPTURE_FAILED,
             }
         };
@@ -242,17 +265,30 @@ async fn collect(
         if appended {
             last_change = Instant::now();
         }
-        if next_status != status || appended {
+        // A wheel event can produce a single intermediate animation frame.
+        // Retry against the same reference before asking the user to go back.
+        let missed = next_status == Status::Misaligned;
+        if (!missed || previous_miss) && (next_status != status || appended) {
             status = next_status;
             session.update(height, status);
         }
-        delay = next_delay(status, finishing, last_change.elapsed());
+        previous_miss = missed;
+        delay = if follow && status != Status::Limit {
+            // A live request waits for the next change without polling.
+            Duration::ZERO
+        } else {
+            next_delay(status, finishing, last_change.elapsed())
+        };
     };
+    if follow && !finishing && status != Status::Limit {
+        // On a timeout there was no final request to stop the live sampler.
+        session.update(stitcher.height(), Status::Finishing);
+    }
     if stitcher.height() == initial_height {
         return Outcome::original(match message {
             CAPTURE_FAILED => message,
             LIMIT_REACHED => "长图超出上限，请缩小选区重试。",
-            _ => "没有拼接到新内容，请在选区内缓慢向下滚动。",
+            _ => "未拼接到新内容，已保留原图。请只框选滚动正文再试。",
         });
     }
     let frame = cx

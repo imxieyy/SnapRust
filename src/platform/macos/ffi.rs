@@ -49,12 +49,14 @@ unsafe extern "C" {
     ) -> bool;
     pub(super) fn sr_scroll_update(token: u64, height: u32, status: i32);
     pub(super) fn sr_scroll_end(token: u64);
+    pub(super) fn sr_scroll_stop_frames(token: u64);
     pub(super) fn sr_scroll_capture(
         token: u64,
         display: u32,
         width: u32,
         height: u32,
         crop: *const u32,
+        follow: bool,
     );
     pub(super) fn sr_recapture(
         token: u64,

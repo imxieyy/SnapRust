@@ -152,7 +152,7 @@ pub(crate) fn end(token: u64) {
     }
 }
 
-pub(crate) fn capture(token: u64, display: ScreenId, screen: [u32; 2], crop: Rect) {
+pub(crate) fn capture(token: u64, display: ScreenId, screen: [u32; 2], crop: Rect, _follow: bool) {
     if let Some(session) = active().filter(|s| {
         s.token == token
             && !s.closing.get()

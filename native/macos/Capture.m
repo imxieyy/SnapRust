@@ -1,6 +1,7 @@
 #import "SnapRust.h"
 #import "ImageBuffers.h"
 #import "OCRSelection.h"
+#import "ScrollFrames.h"
 #import "Vision.h"
 #import <AppKit/AppKit.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
@@ -243,6 +244,7 @@ typedef struct {
     CGRect screen;
     CGRect selectedPoints;
     PixelRegion updatedPixels;
+    bool follow;
 } CaptureRequest;
 
 static void failRequest(CaptureRequest request, NSString *message) {
@@ -363,6 +365,14 @@ static void deliverCapture(CGImageRef image, CaptureRequest request, PixelRegion
     });
 }
 
+// On Retina, half-point edges can cause captureImageWithFilter to rescale
+// a crop. Use the same pixel buffers as SCStream for these selections,
+// without expanding the source rectangle or resampling the final image.
+static bool needsPixelBuffer(CaptureKind kind, CGRect source) {
+    return kind != FullDisplay && kind != TextRecognition &&
+           !CGRectEqualToRect(source, CGRectIntegral(source));
+}
+
 static void captureDisplay(SCShareableContent *content, CaptureRequest request) {
     SCDisplay *display = findDisplay(content, request.displayID);
     if (!display || !matchesDisplay(request)) {
@@ -376,10 +386,13 @@ static void captureDisplay(SCShareableContent *content, CaptureRequest request) 
         failRequest(request, @"无法确定选区或显示器比例，请重新选择。");
         return;
     }
+    if (request.kind == ScrollRegion && request.follow) {
+        SRStartScrollFrames(request.token, request.displayID, request.screen, filter, config);
+        return;
+    }
     NSData *windows = (request.kind == TextRecognition || request.kind == ScrollRegion)
         ? nil : selectableWindows(request.screen);
-    [SCScreenshotManager captureImageWithFilter:filter configuration:config
-                             completionHandler:^(CGImageRef image, NSError *error) {
+    void (^complete)(CGImageRef, NSError *) = ^(CGImageRef image, NSError *error) {
         if (!image || error) {
             reportCaptureError(request, error);
             return;
@@ -390,6 +403,17 @@ static void captureDisplay(SCShareableContent *content, CaptureRequest request) 
             return;
         }
         deliverCapture(image, request, pixels, windows);
+    };
+    if (!needsPixelBuffer(request.kind, config.sourceRect)) {
+        [SCScreenshotManager captureImageWithFilter:filter configuration:config completionHandler:complete];
+        return;
+    }
+    config.pixelFormat = kCVPixelFormatType_32BGRA;
+    [SCScreenshotManager captureSampleBufferWithFilter:filter configuration:config
+                                    completionHandler:^(CMSampleBufferRef sample, NSError *error) {
+        CGImageRef image = sample && !error ? SRCreateCaptureImage(CMSampleBufferGetImageBuffer(sample)) : NULL;
+        complete(image, error);
+        if (image) CGImageRelease(image);
     }];
 }
 
@@ -550,7 +574,7 @@ bool sr_measure_select_ocr(bool full) { return SRConfirmMeasuredRegion(full); }
 // Long capture only re-reads the confirmed rectangle. Never expand a bad crop
 // to a full display or initiate a new permission prompt while scrolling.
 void sr_scroll_capture(uint64_t token, uint32_t display, uint32_t width, uint32_t height,
-                       const uint32_t crop[4]) {
+                       const uint32_t crop[4], bool follow) {
     if (!display || !token || !width || !height || !crop ||
         !SRScrollCanCapture(token, display, CGDisplayBounds(display))) {
         sr_scroll_frame(token, NULL, 0, 0);
@@ -559,7 +583,13 @@ void sr_scroll_capture(uint64_t token, uint32_t display, uint32_t width, uint32_
     CaptureRequest request = {
         .kind = ScrollRegion, .token = token, .displayID = display,
         .screen = CGDisplayBounds(display),
-        .updatedPixels = {CGSizeMake(width, height), CGRectMake(crop[0], crop[1], crop[2], crop[3])}
+        .updatedPixels = {CGSizeMake(width, height), CGRectMake(crop[0], crop[1], crop[2], crop[3])},
+        .follow = follow
     };
-    if (canCapture(request, PreflightOnly)) requestImage(request);
+    if (!canCapture(request, PreflightOnly)) return;
+    if (follow && SRRequestScrollFrame(token)) return;
+    // The final still must be taken after the click, even if the page stopped
+    // changing before it. Release the live sampler before requesting it.
+    if (!follow) sr_scroll_stop_frames(token);
+    requestImage(request);
 }

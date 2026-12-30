@@ -24,21 +24,45 @@ pub(crate) fn begin(
 
 pub(crate) fn update(token: u64, height: u32, status: scroll::Status) {
     // SAFETY: Main-thread updates and cleanup use only the matching token.
-    unsafe { ffi::sr_scroll_update(token, height, status as i32) }
+    unsafe {
+        if matches!(status, scroll::Status::Limit | scroll::Status::Finishing) {
+            ffi::sr_scroll_stop_frames(token);
+        }
+        ffi::sr_scroll_update(token, height, status as i32);
+    }
 }
 
 pub(crate) fn end(token: u64) {
     // SAFETY: Called by the foreground task. Cleanup is idempotent.
-    unsafe { ffi::sr_scroll_end(token) }
+    unsafe {
+        ffi::sr_scroll_stop_frames(token);
+        ffi::sr_scroll_end(token);
+    }
 }
 
-pub(crate) fn capture(token: u64, display: ScreenId, [width, height]: [u32; 2], crop: Rect) {
+pub(crate) fn capture(
+    token: u64,
+    display: ScreenId,
+    [width, height]: [u32; 2],
+    crop: Rect,
+    follow: bool,
+) {
     // SAFETY: The main-thread entry copies the coordinates before returning.
-    unsafe { ffi::sr_scroll_capture(token, display, width, height, crop.as_ptr()) }
+    unsafe { ffi::sr_scroll_capture(token, display, width, height, crop.as_ptr(), follow) }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn sr_scroll_idle(token: u64) {
+    scroll::idle(token);
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn sr_scroll_action(token: u64, finish: bool) {
+    if !finish {
+        // SAFETY: The panel reports cancellation on the main thread. Stop
+        // sampling immediately, even if Rust is still stitching a large frame.
+        unsafe { ffi::sr_scroll_stop_frames(token) }
+    }
     scroll::action(token, finish);
 }
 
@@ -49,7 +73,7 @@ extern "C" fn sr_scroll_frame(token: u64, image: *const c_void, width: u32, heig
         return;
     }
     let mut rgba = RgbaImage::new(width, height);
-    // SAFETY: Capture.m retains the CGImage through this worker callback.
+    // SAFETY: The native frame provider holds the CGImage through this worker callback.
     // The destination is exclusively owned, tightly packed and length checked.
     let ok = unsafe { ffi::sr_draw_capture_bgra(image, rgba.as_mut_ptr(), rgba.len()) };
     if ok {

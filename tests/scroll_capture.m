@@ -83,7 +83,7 @@ static SRScrollBar *start(uint64_t token) {
     assert(sr_scroll_begin(view, token, display, region));
     assert(!SRScrollCanCapture(token, display, screenBounds));
     assert(source.visible && !sr_scroll_begin(view, token + 1, display, region));
-    sr_scroll_update(token, 1350, SRScrollAppended);
+    sr_scroll_update(token, 1350, SRScrollInitial);
     drain();
     assert(!source.visible && shown.count == 5 && activeBar.visible && activeBar.keyWindow);
     assert(SRScrollCanCapture(token, display, screenBounds));
@@ -126,19 +126,27 @@ static void actions(void) {
     NSTextField *hint = [bar valueForKey:@"hint"];
     NSButton *confirm = [bar valueForKey:@"finish"];
     NSButton *cancel = [bar valueForKey:@"cancel"];
-    assert([height.stringValue isEqual:@"1350 px"] && confirm.toolTip.length && cancel.toolTip.length);
+    assert([height.stringValue isEqual:@"高度 1350 px"] && confirm.toolTip.length && cancel.toolTip.length);
     assert([confirm acceptsFirstMouse:nil] && [cancel acceptsFirstMouse:nil]);
     sr_scroll_update(2, 40, SRScrollFinishing);
     sr_scroll_end(2);
     drain();
-    assert(activeBar == bar && confirm.enabled && [height.stringValue isEqual:@"1350 px"]);
-    sr_scroll_update(1, 1350, SRScrollMisaligned);
-    assert([hint.stringValue containsString:@"过快"]);
+    assert(activeBar == bar && confirm.enabled && [height.stringValue isEqual:@"高度 1350 px"]);
+    sr_scroll_update(1, 1500, SRScrollAppended);
+    assert([height.stringValue isEqual:@"高度 1500 px"]);
     // AppKit may move keyboard focus to the page. Height updates must not
     // take it back, and a stale event in the toolbar cannot cancel capture.
     testKeyWindow = nil;
-    sr_scroll_update(1, 6000, SRScrollLimit);
+    sr_scroll_update(1, 1500, SRScrollMisaligned);
+    assert([hint.stringValue isEqual:@"未对齐，请回滚"] && [hint.toolTip containsString:@"向上"]);
+    assert([height.stringValue isEqual:@"高度 1500 px"] && confirm.enabled && !bar.keyWindow);
+    assert(hint.intrinsicContentSize.width <= NSWidth(hint.bounds));
+    sr_scroll_update(1, 16000, SRScrollLimit);
     assert([hint.stringValue containsString:@"上限"] && confirm.enabled && !bar.keyWindow);
+    assert([height.stringValue isEqual:@"高度 16000 px"] && !height.hidden);
+    assert([height.textColor isEqual:NSColor.whiteColor]);
+    assert(height.intrinsicContentSize.width <= NSWidth(height.bounds));
+    assert(NSMaxX(hint.frame) <= NSMinX(height.frame) && NSMaxX(height.frame) <= NSMinX(cancel.frame));
     press(bar, kVK_Escape, NO);
     assert(!callbacks);
     [bar makeKeyAndOrderFront:nil];
@@ -147,10 +155,10 @@ static void actions(void) {
     press(bar, kVK_Return, NO);
     press(bar, kVK_Escape, NO);
     assert(callbacks == 1 && lastToken == 1 && lastFinish && !cancel.enabled && !confirm.enabled);
-    sr_scroll_update(1, 6000, SRScrollFinishing);
+    sr_scroll_update(1, 16000, SRScrollFinishing);
     assert(SRScrollCanCapture(1, display, screenBounds));
     sr_scroll_update(1, 7500, SRScrollAppended);
-    assert(!cancel.enabled && [height.stringValue isEqual:@"6000 px"]);
+    assert(!cancel.enabled && [height.stringValue isEqual:@"高度 16000 px"]);
     end(1);
 
     bar = start(2);
@@ -159,9 +167,16 @@ static void actions(void) {
     assert(!SRScrollCanCapture(2, display, screenBounds));
     end(2);
 
+    // No new rows yet. Finish must still request the last sample and keep
+    // the original height visible until the editor is restored.
     bar = start(3);
+    height = [bar valueForKey:@"heightLabel"];
+    sr_scroll_update(3, 1350, SRScrollMisaligned);
     [[bar valueForKey:@"finish"] performClick:nil];
     assert(callbacks == 1 && lastToken == 3 && lastFinish);
+    sr_scroll_update(3, 1350, SRScrollFinishing);
+    assert(SRScrollCanCapture(3, display, screenBounds));
+    assert([height.stringValue isEqual:@"高度 1350 px"] && !height.hidden);
     end(3);
 
     bar = start(4);

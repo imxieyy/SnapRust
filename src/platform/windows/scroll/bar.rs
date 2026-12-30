@@ -196,7 +196,7 @@ impl Bar {
     pub fn update(&self, height: u32, status: Status) {
         let hint = match status {
             Status::Appended => "继续向下滚动",
-            Status::Misaligned => "过快，向上回滚",
+            Status::Misaligned => "未对齐，请回滚",
             Status::Limit => "已达长度上限",
             Status::Finishing => "正在完成…",
             Status::Initial => "向下滚动页面",

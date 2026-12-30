@@ -11,6 +11,11 @@ const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MIN_ANCHORS: usize = 6;
 const SAMPLE_COLUMNS: usize = 128;
 
+// A hover highlight can cover one short band of the visible document.
+fn repaint_span(height: usize) -> usize {
+    height / 6
+}
+
 /// Check the pixel dimensions before requesting a capture or allocating output.
 pub fn supported_size(width: u32, height: u32) -> bool {
     (64..=MAX_SIDE).contains(&width)
@@ -70,14 +75,21 @@ impl Stitcher {
         {
             return Progress::Unchanged;
         }
-        let Some(join) = self.previous.align(&rows) else {
+        let stride = self.width as usize * 4;
+        let exact_overlap =
+            |height: usize| self.pixels.ends_with(&next.as_raw()[..height * stride]);
+        let Some(join) = self.previous.align(&rows, exact_overlap) else {
+            // A hover effect can repaint a row without scrolling. Keep the
+            // last accepted pixels and let the next wheel event try again.
+            if self.previous.local_repaint(&rows) {
+                return Progress::Unchanged;
+            }
             return Progress::NoMatch;
         };
         let height = self.height() + join.shift;
         if !supported_size(self.width, height) {
             return Progress::Limit;
         }
-        let stride = self.width as usize * 4;
         let bytes = height as usize * stride;
         if bytes > self.pixels.capacity() {
             // Geometric growth avoids copying the whole document at each step.
@@ -186,18 +198,39 @@ impl Rows {
         if self.keys[y][0] == next.keys[other_y][0] {
             return true;
         }
-        // Retina text may redraw with isolated one- or two-level changes
-        // in edge pixels. Never accept an entire shifted colour gradient.
+        // ScreenCaptureKit can dither even flat backgrounds differently at
+        // each screen position. Bound individual errors, total noise and the
+        // signed mean per channel so a shifted gradient still fails.
         let bytes = self.samples.len() / self.keys.len();
         let old = &self.samples[y * bytes..(y + 1) * bytes];
         let new = &next.samples[other_y * bytes..(other_y + 1) * bytes];
-        let mut changed = 0;
-        for (&a, &b) in old.iter().zip(new) {
-            if a != b {
-                changed += 1;
-                if a.abs_diff(b) > 2 || changed > bytes / 16 {
-                    return false;
-                }
+        let mut drift = [0i32; 4];
+        let mut noise = 0;
+        for (i, (&a, &b)) in old.iter().zip(new).enumerate() {
+            let difference = a.abs_diff(b);
+            if difference > 6 {
+                return false;
+            }
+            noise += difference as usize;
+            drift[i % 4] += i32::from(a) - i32::from(b);
+        }
+        noise <= bytes && drift.iter().all(|d| d.unsigned_abs() as usize <= bytes / 8)
+    }
+
+    fn local_repaint(&self, next: &Self) -> bool {
+        let mut first = None;
+        for y in 0..self.keys.len() {
+            if self.matches(y, next, y) {
+                continue;
+            }
+            if y - *first.get_or_insert(y) >= repaint_span(self.keys.len()) {
+                return false;
+            }
+            // A strip of content that actually moved is not a hover redraw.
+            if let Some(&(start, end)) = self.positions.get(&next.keys[y][0])
+                && start == end
+            {
+                return false;
             }
         }
         true
@@ -237,7 +270,7 @@ impl Rows {
         candidates.next().is_none().then_some(shift)
     }
 
-    fn align(&self, next: &Self) -> Option<Join> {
+    fn align(&self, next: &Self, exact_overlap: impl FnOnce(usize) -> bool) -> Option<Join> {
         let d = self.unique_shift(next)?;
         let h = self.keys.len();
         let min_overlap = (h / 5).max(24);
@@ -256,8 +289,26 @@ impl Rows {
                 anchors += 1;
             }
         }
-        if anchors < MIN_ANCHORS || last + 1 - first? < min_overlap {
+        if anchors < MIN_ANCHORS {
             return None;
+        }
+        let span = last + 1 - first?;
+        let overlap = h - d;
+        // On a short text selection, blank lines can take up most of an
+        // otherwise exact overlap. Verify every pixel before using it.
+        if span < min_overlap {
+            if overlap < h.div_ceil(10).max(24)
+                || anchors < 2 * MIN_ANCHORS
+                || span * 3 < overlap
+                || !exact_overlap(overlap)
+                || self.has_stationary_content(next)
+            {
+                return None;
+            }
+            return Some(Join {
+                shift: d as u32,
+                seam: overlap,
+            });
         }
         Some(Join {
             shift: d as u32,
@@ -265,22 +316,57 @@ impl Rows {
         })
     }
 
+    // Ignore repeated blank rows, but reject a moving banner over a page
+    // whose distinctive rows are still in their original positions.
+    fn has_stationary_content(&self, next: &Self) -> bool {
+        next.keys
+            .iter()
+            .enumerate()
+            .filter(|&(y, keys)| self.positions.get(&keys[0]) == Some(&(y, y)))
+            .nth(MIN_ANCHORS - 1)
+            .is_some()
+    }
+
     fn agrees(&self, next: &Self, d: usize) -> bool {
+        let overlap = self.keys.len() - d;
         let mut matched = 0;
         let mut missed = 0;
-        for y in 0..self.keys.len() - d {
+        let mut moving_rows = overlap..0;
+        let mut first_miss = None;
+        let mut matches_since_miss = 0;
+        let mut localized = true;
+        for y in 0..overlap {
             // Static header/footer rows cannot vote against the moving page.
             if self.matches(y, next, y) || self.matches(y + d, next, y + d) {
                 continue;
             }
             if !self.matches(y + d, next, y) {
+                // In document coordinates the same hover band can appear
+                // twice, once in each frame, separated by the scroll step.
+                let (start, _) = *first_miss.get_or_insert((y, matched));
+                let span = repaint_span(overlap);
+                localized &= y < start + span || (start + d..start + d + span).contains(&y);
+                matches_since_miss = 0;
                 missed += 1;
             } else {
+                moving_rows.start = moving_rows.start.min(y);
+                moving_rows.end = y + 1;
+                matches_since_miss += 1;
                 matched += 1;
             }
         }
-        // Allow a small amount of animation within a stable overlap.
-        matched >= MIN_ANCHORS && missed * 16 <= matched
+        if missed * 16 <= matched {
+            return matched >= MIN_ANCHORS;
+        }
+        // A highlighted row can change during the first small scroll. Only
+        // tolerate a short, localized repaint with moving content on both
+        // sides agreeing on the same shift across at least half the overlap.
+        // A small animated panel alone cannot justify this fallback.
+        localized
+            && moving_rows.len() >= overlap / 2
+            && missed <= matched
+            && first_miss.is_some_and(|(_, before)| before >= MIN_ANCHORS)
+            && matches_since_miss >= MIN_ANCHORS
     }
 }
 

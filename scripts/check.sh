@@ -34,6 +34,7 @@ swiftc -typecheck -warnings-as-errors scripts/icon.swift
 ./tests/ocr_selection.sh
 ./tests/ocr_region.sh
 ./tests/scroll_capture.sh
+./tests/scroll_frames.sh
 ./tests/ocr_layout.sh
 ./tests/shortcuts.sh
 ./tests/shortcut_settings.sh

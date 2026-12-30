@@ -79,6 +79,13 @@ static void selectedRegionGeometry(void) {
     assert(CGRectEqualToRect(pixels.crop, CGRectMake(51, 204, 303, 161)));
     assert(CGRectEqualToRect(config.sourceRect, request.selectedPoints));
     assert(config.width == 303 && config.height == 161 && !config.showsCursor);
+    assert(needsPixelBuffer(SelectedRegion, config.sourceRect));
+    assert(needsPixelBuffer(UpdatedRegion, config.sourceRect));
+    assert(needsPixelBuffer(ScrollRegion, config.sourceRect));
+    assert(needsPixelBuffer(ScrollRegion, CGRectMake(4.5, 5.5, 1193, 182)));
+    assert(needsPixelBuffer(ScrollRegion, CGRectMake(4, 5, 1192.5, 181.5)));
+    assert(!needsPixelBuffer(ScrollRegion, CGRectMake(4, 5, 1193, 182)));
+    assert(!needsPixelBuffer(FullDisplay, CGRectZero));
 
     request.kind = TextRecognition;
     request.selectedPoints = CGRectMake(3, 5, 22, 10);

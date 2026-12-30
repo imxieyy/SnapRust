@@ -101,8 +101,8 @@ macOS 的[快捷键设置](../native/macos/desktop/ShortcutSettings.m) 只在录
 
 1. 两端用 `Action::Scroll` 从已确认的桌面选区启动。macOS 浮动条和全局键还可用 `StartMode::Scroll` 先框选，编辑器可见后再启动。已有标注时要求先撤销，避免固定页脚移动后遮盖位置错误。
 2. [编辑器任务](../src/ui/editor/scroll.rs) 保留原图，取当前选区作为首帧。原生控制条暂时接管交互，页面由用户滚动。[Session](../src/platform/scroll.rs) 为每次操作分配独立编号与消息通道，一次只等待一帧。任务释放时撤销通道并清理控制条，迟到的帧不能进入下次截图。
-3. macOS 的 [ScrollCapture.m](../native/macos/ScrollCapture.m) 隐藏编辑器，显示可穿透鼠标的边框和独立工具条。[Capture.m](../native/macos/Capture.m) 用 `ScrollRegion` 复查会话和显示器，通过 ScreenCaptureKit 读取已确认的像素矩形。Windows 的 [控制条](../src/platform/windows/scroll.rs) 隐藏编辑器并检查捕获排除状态，[工作线程](../src/platform/windows/scroll/region.rs) 等待桌面合成后用 GDI 读取同一区域。
-4. [Stitcher](../crates/snaprust-core/src/scroll.rs) 每行抽样至多 128 列，跳过两侧窄边。精确和分桶后的颜色分别参与位移投票，再用原始采样值复核重叠，允许文字边缘有少量色差。静止行不参与移动区域的一致性检查。只接受唯一、向下且有足够细节的位移。沿匹配行保留旧图上段并拼入新图下段，使固定页脚只保留在末尾。颜色分桶不改变成图像素。
+3. macOS 的 [ScrollCapture.m](../native/macos/ScrollCapture.m) 隐藏编辑器，显示可穿透鼠标的边框和独立工具条。[Capture.m](../native/macos/Capture.m) 用 `ScrollRegion` 复查会话和显示器，通过 ScreenCaptureKit 读取已确认的像素矩形。在 macOS 上，选区高不超过 1024 像素且面积不超过 2,097,152 像素时，[ScrollFrames.m](../native/macos/ScrollFrames.m) 用 `SCStream` 接收同一个选区的画面，每秒至多 30 帧。每次请求只回复一帧或一次空闲通知。拼接期间只暂存最新一帧，结束、取消和达到上限时停止采样。较大区域和连续采样失败时使用单帧截取。边缘位于非整数逻辑点的选区使用像素缓冲区取单帧，保证首尾帧与滚动帧坐标一致。Windows 的 [控制条](../src/platform/windows/scroll.rs) 隐藏编辑器并检查捕获排除状态，[工作线程](../src/platform/windows/scroll/region.rs) 等待桌面合成后用 GDI 读取同一区域。
+4. [Stitcher](../crates/snaprust-core/src/scroll.rs) 每行抽样至多 128 列，跳过两侧窄边。精确和分桶后的颜色分别参与位移投票，再用原始采样值复核重叠，允许文字边缘有少量色差。静止行不参与移动区域的一致性检查。只接受唯一、向下且有足够细节的位移。当短选区的空白行导致特征分布过窄时，额外检查重叠区域的所有原始像素和页面静止内容，防止把悬浮条的移动拼成整页滚动。沿匹配行保留旧图上段并拼入新图下段，使固定页脚只保留在末尾。颜色分桶不改变成图像素。
 5. `Added` 返回新增行数。`Unchanged` 和 `NoMatch` 保留上次成功结果，允许回滚重试。`Limit` 停止追加。初始区域至少 64 × 96 像素，成图单边不超过 16,000 像素，RGBA 数据最多 64 MiB。这个上限只计算成图像素，采样帧、原图和显存另计。
 6. 取消恢复原图。未达上限时，点击完成会再取一帧。约 60 秒无新增内容会自动结束。拼接成功后清除旧标注栈、窗口矩形和 OCR 缓存，以长图左上角为原点全选结果。[Review](../src/ui/editor/view.rs) 控制等比全览和可滚动的细节视图。空格和长截图按钮都能切换预览。裁剪、标注及导出始终使用原图坐标。
 
