@@ -170,6 +170,12 @@ impl Editor {
         assert_eq!(self.color, 0xff5147);
     }
 
+    pub fn check_drawing_style(&self, tool: Tool, color: [u8; 3], width: f32) {
+        assert_eq!(self.tool, tool);
+        assert_eq!(self.style_color().to_be_bytes()[1..], color);
+        assert_eq!(self.width, width);
+    }
+
     pub fn check_text_input(&self) {
         self.check_annotation_tool();
         assert!(self.pending_text.is_some() && !self.can_edit());

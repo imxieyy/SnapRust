@@ -15,14 +15,14 @@ use gpui::{
 
 const BAR_HEIGHT: f32 = 38.;
 const PANEL_HEIGHT: f32 = 36.;
+const PANEL_PADDING: f32 = 8.;
 const ROW_GAP: f32 = 5.;
 const SELECTION_GAP: f32 = 10.;
 const BOTTOM_MARGIN: f32 = 12.;
 const BAR_PADDING: f32 = 5.;
 const DIVIDER_MARGIN: f32 = 4.;
 const DIVIDER_WIDTH: f32 = 1.;
-const COLORS: [u32; 6] = [0xff5147, 0xffc439, 0x27d39b, 0x388aff, 0xffffff, 0x171d2b];
-const COVER_COLORS: [u32; 12] = [
+const COLORS: [u32; 12] = [
     0x000000,
     DEFAULT_COVER_COLOR,
     0x9299a5,
@@ -176,14 +176,16 @@ impl Editor {
         cx: &Context<Self>,
     ) -> (Div, Bounds<f32>) {
         let arranging = self.toolbar_order.editing();
-        let show_options = !arranging && self.reader.is_none() && self.style_tool() != Tool::Select;
         let main = ToolRow::main(viewport.size.width);
         let (buttons, extra) = button_rows(&self.toolbar_order, main.has_more());
         let expanded = (self.more || arranging) && main.has_more();
+        let options =
+            (!expanded && !arranging && self.reader.is_none() && self.style_tool() != Tool::Select)
+                .then(|| self.style_options(main.has_more(), window, cx));
         let mut height = if expanded {
             BAR_HEIGHT * 2. + ROW_GAP
-        } else if show_options {
-            BAR_HEIGHT + PANEL_HEIGHT + ROW_GAP
+        } else if let Some((_, panel_height)) = &options {
+            BAR_HEIGHT + panel_height + ROW_GAP
         } else {
             BAR_HEIGHT
         };
@@ -225,8 +227,8 @@ impl Editor {
                 self.tool_row(&EXTRA, &extra, selected, placement.cell, cx)
                     .self_start(),
             );
-        } else if show_options {
-            layer = layer.child(self.style_options(window, cx));
+        } else if let Some((panel, _)) = options {
+            layer = layer.child(panel);
         }
         if let Some(icon) = self.toolbar_order.selected() {
             layer = layer.child(
@@ -450,26 +452,29 @@ impl Editor {
             .child(icon.element(color, 16.))
     }
 
-    fn style_options(&self, window: &Window, cx: &Context<Self>) -> Div {
+    fn style_options(&self, compact: bool, window: &Window, cx: &Context<Self>) -> (Div, f32) {
         let tool = self.style_tool();
-        let mut panel = hud()
-            .px(px(8.))
-            .h(px(PANEL_HEIGHT))
+        let both = !matches!(tool, Tool::Mosaic | Tool::Cover);
+        // Anchor the shared palette on the right. On narrow screens move the
+        // widths below it, reserving the full panel height before placement.
+        let stacked = compact && both;
+        let height = if stacked { 64. } else { PANEL_HEIGHT };
+        let panel = hud()
+            .px(px(PANEL_PADDING))
+            .h(px(height))
+            .gap(px(6.))
             .cursor_default()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
-        if tool == Tool::Cover {
-            // Give all 12 fills one row. Only the gaps shrink on narrow screens.
-            let available = window.viewport_size().width.as_f32() - 2. * SCREEN_MARGIN;
-            return panel
-                .w(px(available.min(324.)))
-                .justify_between()
-                .children(self.swatches(&COVER_COLORS, cx));
-        }
-        panel = panel.gap(px(6.));
-        if tool != Tool::Mosaic {
-            panel = panel.children(self.swatches(&COLORS, cx)).child(divider());
-        }
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .when(stacked, |p| p.flex_col_reverse().items_end())
+            .when(tool != Tool::Cover, |p| p.child(self.widths(window, cx)))
+            .when(both && !stacked, |p| p.child(divider()))
+            .when(tool != Tool::Mosaic, |p| p.child(self.palette(window, cx)));
+        (panel, height)
+    }
+
+    fn widths(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let mut panel = div().flex().gap(px(6.));
         let active_width = self.style_width(window);
         for (index, width) in WIDTHS.into_iter().enumerate() {
             panel = panel.child(
@@ -488,17 +493,16 @@ impl Editor {
         panel
     }
 
-    fn swatches<'a>(
-        &self,
-        colors: &'a [u32],
-        cx: &'a Context<Self>,
-    ) -> impl Iterator<Item = Stateful<Div>> + 'a {
+    fn palette(&self, window: &Window, cx: &Context<Self>) -> Div {
+        // Only the gaps shrink on narrow screens.
+        let available =
+            window.viewport_size().width.as_f32() - 2. * (SCREEN_MARGIN + PANEL_PADDING + 1.);
         let selected = self.style_color();
-        colors
-            .iter()
-            .copied()
-            .enumerate()
-            .map(move |(index, color)| {
+        div()
+            .flex()
+            .w(px(available.min(306.)))
+            .justify_between()
+            .children(COLORS.into_iter().enumerate().map(|(index, color)| {
                 let border = if color == selected {
                     0xffffffff
                 } else {
@@ -511,7 +515,7 @@ impl Editor {
                     .border_1()
                     .border_color(rgba(border))
                     .child(div().size(px(14.)).rounded_full().bg(rgb(color)))
-            })
+            }))
     }
 
     fn option(id: impl Into<ElementId>, action: Action, cx: &Context<Self>) -> Stateful<Div> {

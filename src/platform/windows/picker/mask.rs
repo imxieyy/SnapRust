@@ -180,8 +180,8 @@ impl Mask {
                 self.dimensions(crop, shortcuts.as_ref());
             }
         }
-        let (line, radius) = (self.px(1), self.px(7));
-        crosshair.draw(self.pixels(), stride, frame.cursor, line, radius);
+        let line = self.px(1);
+        crosshair.draw(self.pixels(), stride, frame.cursor, line);
         if let Some(bar) = &mut shortcuts {
             bar.place(self.monitor.size[1] as i32, frame);
             bar.swap(self.pixels(), stride);

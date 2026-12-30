@@ -73,40 +73,23 @@ static const CGFloat hintInset = 16, hintPadding = 10, hintRow = 18, labelOffset
 }
 @end
 
-// Move one small view with the pointer. Its four solid arms extend beyond
-// the ring to the panel edges without a full-screen bitmap or per-event drawing.
+// Move two solid lines together at the cursor hotspot. No full-screen bitmap
+// or per-event drawing is needed, even when the cursor reaches a screen edge.
 static NSView *crosshairView(NSView *parent) {
-    const CGFloat radius = 10, halfWidth = 1.5;
-    CGFloat w = NSWidth(parent.bounds), h = NSHeight(parent.bounds);
-    NSColor *cyan = [NSColor colorWithSRGBRed:50 / 255.0 green:213 / 255.0 blue:1 alpha:1];
-    NSColor *dark = [NSColor colorWithWhite:0.05 alpha:0.85];
     NSView *view = overlayPart(parent, 0);
-    [view setFrameSize:NSMakeSize(2 * radius, 2 * radius)];
+    [view setFrameSize:NSMakeSize(1, 1)];
     view.clipsToBounds = NO;
     view.layer.masksToBounds = NO;
-    const CGRect arms[] = {
-        CGRectMake(-w, radius - halfWidth, w, 2 * halfWidth),
-        CGRectMake(2 * radius, radius - halfWidth, w, 2 * halfWidth),
-        CGRectMake(radius - halfWidth, -h, 2 * halfWidth, h),
-        CGRectMake(radius - halfWidth, 2 * radius, 2 * halfWidth, h),
-    };
-    for (NSUInteger i = 0; i < sizeof(arms) / sizeof(arms[0]); i++) {
-        CALayer *arm = [CALayer layer];
-        arm.frame = arms[i];
-        arm.backgroundColor = cyan.CGColor;
-        arm.borderColor = dark.CGColor;
-        arm.borderWidth = 1;
-        [view.layer addSublayer:arm];
-    }
-    // The inner seven points remain clear for the native cursor and target.
-    for (NSUInteger i = 0; i < 2; i++) {
-        CALayer *ring = [CALayer layer];
-        ring.frame = CGRectInset(view.bounds, i, i);
-        ring.cornerRadius = radius - i;
-        ring.borderColor = (i == 0 ? dark : cyan).CGColor;
-        ring.borderWidth = i == 0 ? 3 : 1;
-        [view.layer addSublayer:ring];
-    }
+
+    const CGFloat gray = 119. / 255.;
+    NSColor *color = [NSColor colorWithSRGBRed:gray green:gray blue:gray alpha:1];
+    CALayer *horizontal = [CALayer layer];
+    CALayer *vertical = [CALayer layer];
+    horizontal.frame = CGRectInset(view.bounds, -NSWidth(parent.bounds), 0);
+    vertical.frame = CGRectInset(view.bounds, 0, -NSHeight(parent.bounds));
+    horizontal.backgroundColor = vertical.backgroundColor = color.CGColor;
+    [view.layer addSublayer:horizontal];
+    [view.layer addSublayer:vertical];
     return view;
 }
 
@@ -164,7 +147,17 @@ static NSView *crosshairView(NSView *parent) {
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (BOOL)needsPanelToBecomeKey { return YES; }
 - (NSView *)hitTest:(NSPoint)point { return self; }
-- (void)resetCursorRects { [self addCursorRect:self.bounds cursor:NSCursor.crosshairCursor]; }
+
+- (void)resetCursorRects {
+    // The guides are the cursor. Limit the transparent cursor to this view so
+    // AppKit restores the normal pointer on exit, cancellation or close.
+    NSImage *blank = [NSImage imageWithSize:NSMakeSize(1, 1) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+        [NSColor.clearColor setFill];
+        NSRectFill(rect);
+        return YES;
+    }];
+    [self addCursorRect:self.bounds cursor:[[NSCursor alloc] initWithImage:blank hotSpot:NSZeroPoint]];
+}
 
 - (void)showRegion:(CGRect)region {
     if (CGRectEqualToRect(region, _region)) return;
@@ -200,8 +193,7 @@ static NSView *crosshairView(NSView *parent) {
     if (!NSEqualRects(_shortcuts.frame, hints)) [_shortcuts setFrameOrigin:hints.origin];
     _crosshair.hidden = !NSPointInRect(point, self.bounds);
     if (_crosshair.hidden) return;
-    NSRect bounds = _crosshair.bounds;
-    [_crosshair setFrameOrigin:NSMakePoint(point.x - NSMidX(bounds), point.y - NSMidY(bounds))];
+    [_crosshair setFrameOrigin:point];
 }
 
 - (void)hoverAt:(NSPoint)point {

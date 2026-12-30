@@ -52,6 +52,19 @@ fn active() -> Option<Rc<Picker>> {
     ACTIVE.with_borrow(Clone::clone)
 }
 
+fn use_guide_cursor(inside: bool) {
+    // SAFETY: The picker thread selects a cursor without changing the global
+    // visibility count. The system owns the shared arrow. Leave any cursor
+    // already selected by the next window alone.
+    unsafe {
+        if inside {
+            SetCursor(null_mut());
+        } else if GetCursor().is_null() {
+            SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
+        }
+    }
+}
+
 fn track_leave(hwnd: HWND) {
     // SAFETY: This picker owns the HWND on the calling thread. Windows copies
     // the request now and posts a single WM_MOUSELEAVE for the next exit.
@@ -75,13 +88,12 @@ pub(crate) fn start(monitor: Monitor) -> Result<(), &'static str> {
     let [width, height] = monitor.size;
     let class_name = w!("SnapRust.RegionPicker");
     // SAFETY: Called on the application thread. The class procedure and name
-    // live for the entire process. The cursor belongs to the system.
+    // live for the entire process. The mask itself supplies the crosshair.
     let (hwnd, frame) = unsafe {
         let instance = GetModuleHandleW(null());
         let class = WNDCLASSW {
             lpfnWndProc: Some(procedure),
             hInstance: instance,
-            hCursor: LoadCursorW(null_mut(), IDC_CROSS),
             lpszClassName: class_name,
             ..Default::default()
         };
@@ -129,9 +141,7 @@ pub(crate) fn start(monitor: Monitor) -> Result<(), &'static str> {
         // WM_SETCURSOR may not arrive until the first mouse movement.
         if cursor.is_some() {
             track_leave(hwnd);
-            if !class.hCursor.is_null() {
-                SetCursor(class.hCursor);
-            }
+            use_guide_cursor(true);
         }
         (hwnd, frame)
     };
@@ -153,13 +163,20 @@ pub(crate) fn cancel() {
 }
 
 impl Picker {
+    fn detach(&self) {
+        ACTIVE.set(None);
+        if self.frame.get().cursor.is_some() {
+            use_guide_cursor(false);
+        }
+    }
+
     fn finish(&self, crop: Option<Rect>) {
         if !active().is_some_and(|p| std::ptr::eq(p.as_ref(), self)) {
             return;
         }
         // Detach first: releasing capture and destroying the window generate
         // more messages synchronously. Only the outer call can deliver a reply.
-        ACTIVE.set(None);
+        self.detach();
         // SAFETY: Only the UI thread owns this live picker HWND.
         unsafe {
             if GetCapture() == self.hwnd {
@@ -185,8 +202,12 @@ impl Picker {
     fn show(&self, frame: Frame) {
         let previous = self.frame.replace(frame);
         if previous != frame {
-            if previous.cursor.is_none() && frame.cursor.is_some() {
-                track_leave(self.hwnd);
+            // During capture WM_SETCURSOR may not fire when crossing monitors.
+            if previous.cursor.is_some() != frame.cursor.is_some() {
+                if frame.cursor.is_some() {
+                    track_leave(self.hwnd);
+                }
+                use_guide_cursor(frame.cursor.is_some());
             }
             // SAFETY: WM_PAINT coalesces moves on this thread's picker HWND.
             // The crosshair follows the pointer even within one hovered window.
@@ -204,6 +225,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         };
         let point = || mouse_point(lp, picker.monitor.size);
         match msg {
+            WM_SETCURSOR if lp as u16 == HTCLIENT as u16 && picker.frame.get().cursor.is_some() => {
+                use_guide_cursor(true);
+                return 1;
+            }
             WM_PAINT => {
                 ValidateRect(hwnd, null());
                 if let Ok(mut mask) = picker.mask.try_borrow_mut()
@@ -262,7 +287,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             WM_NCDESTROY => {
                 // Unexpected native destruction (e.g. session end).
-                ACTIVE.set(None);
+                picker.detach();
                 let result = DefWindowProcW(hwnd, msg, wp, lp);
                 super::picked(picker.monitor, None);
                 return result;

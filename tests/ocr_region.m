@@ -137,14 +137,14 @@ static void shortcutHelpDuringSelection(void) {
     assert(!panel.shown);
 }
 
-static BOOL isCyan(const uint8_t *pixel) {
-    return pixel[0] < 90 && pixel[1] > 190 && pixel[2] > 230 && pixel[3] > 240;
+static BOOL isGuide(const uint8_t *pixel) {
+    return pixel[0] == 119 && pixel[1] == 119 && pixel[2] == 119 && pixel[3] == 255;
 }
 
-// Render just the hidden panel's layers at 2x. Check the actual guides reach
-// all four edges and keep the pointer hotspot clear, even over a window.
-static void checkGuides(HiddenPanel *panel, size_t x, size_t y, BOOL visible) {
-    enum { scale = 2, width = 200 * scale, height = 120 * scale };
+// Render only the hidden panel's layers. Check both single lines and the
+// intersection, including the pixels that would be covered by an outline.
+static void checkGuideScale(HiddenPanel *panel, size_t x, size_t y, BOOL visible, size_t scale) {
+    size_t width = 200 * scale, height = 120 * scale;
     NSView *view = panel.contentView;
     [view layoutSubtreeIfNeeded];
     [view displayIfNeeded];
@@ -155,16 +155,29 @@ static void checkGuides(HiddenPanel *panel, size_t x, size_t y, BOOL visible) {
     CGColorSpaceRelease(rgb);
     assert(context);
     CGContextTranslateCTM(context, 0, height);
-    CGContextScaleCTM(context, scale, -scale);
+    CGContextScaleCTM(context, scale, -(CGFloat)scale);
     [view.layer renderInContext:context];
     const uint8_t (*pixels)[width][4] = CGBitmapContextGetData(context);
     x *= scale;
     y *= scale;
-    assert(isCyan(pixels[y][0]) == visible && isCyan(pixels[y][width - 1]) == visible);
-    assert(isCyan(pixels[0][x]) == visible && isCyan(pixels[height - 1][x]) == visible);
-    assert(isCyan(pixels[y][x + 8 * scale]) == visible);
-    assert(!isCyan(pixels[y][x]));
+    assert(isGuide(pixels[y][0]) == visible && isGuide(pixels[y][width - 1]) == visible);
+    assert(isGuide(pixels[0][x]) == visible && isGuide(pixels[height - 1][x]) == visible);
+    assert(isGuide(pixels[y][x]) == visible);
+    if (visible) {
+        for (size_t i = 0; i < scale; i++) {
+            assert(isGuide(pixels[y + i][0]) && isGuide(pixels[0][x + i]));
+        }
+        // On the dimmed desktop, only the guides themselves are opaque.
+        assert(pixels[y - 1][width - 1][3] < 255 && pixels[y + scale][width - 1][3] < 255);
+        assert(pixels[height - 3 * scale][x - 1][3] < 255 && pixels[height - 3 * scale][x + scale][3] < 255);
+        assert(pixels[y + 6 * scale][x + 6 * scale][3] < 255);
+    }
     CGContextRelease(context);
+}
+
+static void checkGuides(HiddenPanel *panel, size_t x, size_t y, BOOL visible) {
+    checkGuideScale(panel, x, y, visible, 1);
+    checkGuideScale(panel, x, y, visible, 2);
 }
 
 static void followPointer(void) {

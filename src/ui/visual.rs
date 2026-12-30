@@ -3,6 +3,7 @@
 use crate::{
     capture::Capture,
     events::{self, Command, EditorReply, Event, Recognition, Shortcut},
+    paint::Tool,
     ui::editor::{Editor, StartMode},
     ui::home,
 };
@@ -50,7 +51,7 @@ pub fn run(cx: &mut App) {
         exercise_modes(cx, &events).await;
         exercise_region(cx, &events).await;
         println!(
-            "Status menu region, full screen, OCR and QR, 12 launcher actions, 10 editor modes, shortcut settings, region capture, toolbar sorting, 12 opaque cover colors, shape edits, inline text re-editing, OCR, QR and long-image review checks passed."
+            "Status menu region, full screen, OCR and QR, 12 launcher actions, 10 editor modes, shortcut settings, region capture, toolbar sorting, shared 12-color palette, opaque covers, shape edits, inline text re-editing, OCR, QR and long-image review checks passed."
         );
         cx.update(|cx| cx.quit());
     })
@@ -120,6 +121,7 @@ async fn exercise_editor(cx: &mut AsyncApp) {
         ("editing", true, 1120., 700.),
         ("cover", false, 1120., 700.),
         ("compact", true, 400., 480.),
+        ("palette-compact", true, 320., 480.),
         ("cover-compact", true, 320., 480.),
     ] {
         let shot = Capture::practice(0, [width, height]);
@@ -156,6 +158,17 @@ async fn exercise_editor(cx: &mut AsyncApp) {
                 .unwrap();
         } else if name == "cover" {
             exercise_cover(handle, cx);
+        } else if name == "palette-compact" {
+            // At 320 points the width controls sit below the full palette.
+            click(handle.into(), cx, 293., 457.);
+            for (x, color) in [(25., [0, 0, 0]), (295., [0xff, 0x63, 0x99])] {
+                click(handle.into(), cx, x, 431.);
+                handle
+                    .update(cx, |v, _, _| {
+                        v.check_drawing_style(Tool::Rectangle, color, 8.)
+                    })
+                    .unwrap();
+            }
         } else if name == "cover-compact" {
             // Open More, pick Cover and hit both ends of the narrow palette.
             click(handle.into(), cx, 24., 389.);
@@ -611,6 +624,27 @@ fn exercise_cover(handle: WindowHandle<Editor>, cx: &mut AsyncApp) {
     assert_eq!(check(cx), fills[10]);
     dispatch(window, cx, key("cmd-shift-z"));
     assert_eq!(check(cx), fills[11]);
+    dispatch(window, cx, key("x"));
+    handle
+        .update(cx, |view, _, _| view.check_cover_defaults(0x388aff))
+        .unwrap();
+    // Every drawing tool must put the same RGB value under each cover swatch.
+    for (shortcut, tool) in [
+        ("r", Tool::Rectangle),
+        ("e", Tool::Ellipse),
+        ("b", Tool::Brush),
+        ("a", Tool::Arrow),
+        ("t", Tool::Text),
+    ] {
+        dispatch(window, cx, key(shortcut));
+        for (i, &color) in fills.iter().enumerate() {
+            click(window, cx, 591. + 26. * i as f32, 596.);
+            handle
+                .update(cx, |view, _, _| view.check_drawing_style(tool, color, 3.))
+                .unwrap();
+        }
+    }
+    click(window, cx, 695., 596.); // Restore red without changing the blue cover.
     dispatch(window, cx, key("x"));
     handle
         .update(cx, |view, _, _| view.check_cover_defaults(0x388aff))
