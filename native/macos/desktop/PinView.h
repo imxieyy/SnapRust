@@ -5,6 +5,9 @@
 
 NSScreen *SRCurrentScreen(void);
 NSVisualEffectView *SRPinHUD(NSRect bounds);
+// Main thread only. Dismiss hover controls and snapshot visible pin IDs so
+// the capture worker never has to inspect an AppKit view.
+NSSet<NSNumber *> *SRVisiblePinWindowIDs(void);
 
 @interface SRReferencePanel : NSPanel
 - (instancetype)initWithFrame:(NSRect)frame;

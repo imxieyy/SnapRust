@@ -11,6 +11,8 @@ use gpui::{AsyncWindowContext, Context, Window};
 use snaprust_core::scroll::{Progress, Stitcher, supported_size};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+const INTERRUPTED: &str = "显示器已变化，已停止采集并保留已拼接的内容。";
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const LIMIT_REACHED: &str = "已达长度上限，已保留拼接成功的内容。";
@@ -89,8 +91,8 @@ impl Editor {
         let source = self.capture.image.clone();
         self.scroll_task = Some(cx.spawn_in(window, async move |editor, cx| {
             let mut result = collect(&session, source, crop, cx).await;
-            // A display change can cancel even after Finish, while a worker
-            // is preparing the final texture. Check once more on the UI thread.
+            // Explicit cancellation wins even while a worker prepares the
+            // final texture. A display interruption keeps completed rows.
             if session.cancelled() {
                 result = Outcome::original("");
             }
@@ -205,6 +207,8 @@ async fn collect(
             Some(Signal::Frame(_)) => continue,
             #[cfg(target_os = "macos")]
             Some(Signal::Idle) => continue,
+            #[cfg(target_os = "macos")]
+            Some(Signal::Interrupted) => break INTERRUPTED,
             None => {}
         }
         if status == Status::Limit {
@@ -223,6 +227,8 @@ async fn collect(
                 Some(Signal::Cancel) => return Outcome::original(""),
                 Some(Signal::Finish) => finishing = true,
                 Some(Signal::Frame(Some(image))) => break image,
+                #[cfg(target_os = "macos")]
+                Some(Signal::Interrupted) => break 'capture INTERRUPTED,
                 #[cfg(target_os = "macos")]
                 Some(Signal::Idle) => {
                     // A rejected frame may be followed by a completely
@@ -286,6 +292,8 @@ async fn collect(
     }
     if stitcher.height() == initial_height {
         return Outcome::original(match message {
+            #[cfg(target_os = "macos")]
+            INTERRUPTED => "显示器已变化，已停止采集并保留原图。",
             CAPTURE_FAILED => message,
             LIMIT_REACHED => "长图超出上限，请缩小选区重试。",
             _ => "未拼接到新内容，已保留原图。请只框选滚动正文再试。",

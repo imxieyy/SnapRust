@@ -57,6 +57,14 @@ extern "C" fn sr_scroll_idle(token: u64) {
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn sr_scroll_interrupted(token: u64) {
+    // SAFETY: AppKit revoked the source on its main thread. Only the
+    // matching sampler stops, and no borrowed pixels cross this call.
+    unsafe { ffi::sr_scroll_stop_frames(token) }
+    scroll::interrupt(token);
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn sr_scroll_action(token: u64, finish: bool) {
     if !finish {
         // SAFETY: The panel reports cancellation on the main thread. Stop

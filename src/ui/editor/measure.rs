@@ -122,7 +122,7 @@ async fn quick_round(cx: &mut AsyncApp, events: &Events, session: u64) -> Result
         return Err("quick_ocr");
     };
     let recognized = start.elapsed();
-    if id != session || text.trim().is_empty() {
+    if id != session || !platform::finish_ocr_wait(id) || text.trim().is_empty() {
         return Err("empty");
     }
     platform::show_ocr(id, display, &text);

@@ -1,4 +1,4 @@
-//! Sample the original pixels and show the shortcut for the active capture mode.
+//! Sample the composed pixels and show the shortcut for the active capture mode.
 
 use super::{Action, Editor, LABEL, StartMode, Viewport, WHITE, area, hud};
 use crate::ui::Icon;
@@ -91,16 +91,14 @@ impl Hint {
 impl Editor {
     fn pixel_grid(&self) -> Div {
         let [x, y] = self.pointer;
-        let [left, top, width, height] = self.capture.image.bounds();
         let mut sample = Vec::with_capacity(COLUMNS * ROWS);
         let center_x = (COLUMNS / 2) as i32;
         let center_y = (ROWS / 2) as i32;
         // Repeat the edge pixel when the loupe straddles a screen boundary.
         for row in -center_y..=center_y {
             for col in -center_x..=center_x {
-                let u = x.saturating_add_signed(col).clamp(left, left + width - 1);
-                let v = y.saturating_add_signed(row).clamp(top, top + height - 1);
-                let [r, g, b, _] = self.capture.image.get_pixel(u, v).0;
+                let pos = [x.saturating_add_signed(col), y.saturating_add_signed(row)];
+                let [r, g, b] = self.preview.rgb(&self.capture.image, pos);
                 sample.push(u32::from_be_bytes([0, r, g, b]));
             }
         }

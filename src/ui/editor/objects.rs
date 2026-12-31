@@ -22,12 +22,19 @@ impl Editor {
         self.annotations.marks().get(self.selected_mark?)
     }
 
+    fn styled_mark(&self) -> Option<&Mark> {
+        self.pending_text
+            .as_ref()
+            .map(|draft| &draft.mark)
+            .or_else(|| self.selected())
+    }
+
     pub(super) fn style_tool(&self) -> Tool {
-        self.selected().map_or(self.tool, |mark| mark.tool)
+        self.styled_mark().map_or(self.tool, |mark| mark.tool)
     }
 
     pub(super) fn style_color(&self) -> u32 {
-        match self.selected() {
+        match self.styled_mark() {
             Some(mark) => {
                 let [r, g, b] = mark.color;
                 u32::from_be_bytes([0, r, g, b])
@@ -38,7 +45,7 @@ impl Editor {
     }
 
     pub(super) fn style_width(&self, window: &Window) -> f32 {
-        self.selected()
+        self.styled_mark()
             .map_or(self.width, |mark| mark.width / self.scale(window)[0])
     }
 

@@ -3,6 +3,11 @@
 #import "../AnnotationFocus.h"
 #import "../ImageBuffers.h"
 #import <ImageIO/ImageIO.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 static NSRect SRCenteredRect(NSSize size, NSScreen *screen) {
@@ -37,6 +42,53 @@ static NSData *SRPNGData(CGImageRef image) {
     BOOL ok = CGImageDestinationFinalize(writer);
     CFRelease(writer);
     return ok ? png : nil;
+}
+
+// Snapshot the panel's choice on the main thread, before queuing encoding.
+// Never follow a link or treat a failed lookup as permission to replace a file.
+typedef struct {
+    BOOL exists;
+    struct stat info;
+} SRSaveTarget;
+
+static BOOL SRReadTarget(NSURL *url, SRSaveTarget *target) {
+    const char *path = url.fileSystemRepresentation;
+    if (!url.isFileURL || !path) return NO;
+    target->exists = lstat(path, &target->info) == 0;
+    return target->exists ? S_ISREG(target->info.st_mode) && access(path, W_OK) == 0 : errno == ENOENT;
+}
+
+// Write fully before publishing. A newly created destination always wins.
+// A confirmed replacement must still be the same, unchanged regular file.
+static BOOL SRSavePin(NSData *png, NSURL *url, SRSaveTarget original) {
+    NSString *name = [@".snaprust-" stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSURL *stage = [url.URLByDeletingLastPathComponent URLByAppendingPathComponent:name];
+    const char *from = stage.fileSystemRepresentation, *to = url.fileSystemRepresentation;
+    if (!from || !to) return NO;
+    // Restrict temporary and final screenshot bytes to the current user.
+    int fd = open(from, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) return NO;
+    NSFileHandle *file = [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
+    BOOL ready = [file writeData:png error:nil] && [file synchronizeAndReturnError:nil];
+    if (![file closeAndReturnError:nil] || !ready) {
+        unlink(from);
+        return NO;
+    }
+    BOOL saved = NO;
+    if (!original.exists) {
+        saved = renamex_np(from, to, RENAME_EXCL) == 0;
+    } else {
+        SRSaveTarget current = {0};
+        const struct stat *a = &original.info, *b = &current.info;
+        if (SRReadTarget(url, &current) && current.exists &&
+            a->st_dev == b->st_dev && a->st_ino == b->st_ino &&
+            a->st_ctimespec.tv_sec == b->st_ctimespec.tv_sec &&
+            a->st_ctimespec.tv_nsec == b->st_ctimespec.tv_nsec) {
+            saved = rename(from, to) == 0;
+        }
+    }
+    if (!saved) unlink(from);
+    return saved;
 }
 
 @implementation SRPinController {
@@ -124,6 +176,11 @@ static NSData *SRPNGData(CGImageRef image) {
 // Export the original pixels. The panel, hover buttons, scale and alpha never
 // participate in rendering the output. Retain the image until encoding finishes.
 - (void)exportImage:(CGImageRef)image toURL:(NSURL *)destination {
+    SRSaveTarget original = {0};
+    if (destination && !SRReadTarget(destination, &original)) {
+        [self notify:@"无法写入，请换个文件名或文件夹重试"];
+        return;
+    }
     NSUInteger request = destination ? 0 : ++_copySerial;
     NSInteger change = destination ? 0 : NSPasteboard.generalPasteboard.changeCount;
     CGImageRetain(image);
@@ -131,10 +188,10 @@ static NSData *SRPNGData(CGImageRef image) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSData *png = SRPNGData(image);
         CGImageRelease(image);
-        BOOL ok = png && (!destination || [png writeToURL:destination options:NSDataWritingAtomic error:nil]);
+        BOOL ok = png && (!destination || SRSavePin(png, destination, original));
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self->_pins && destination) {
-                [self notify:ok ? @"已保存贴图" : @"保存失败，请换个文件夹重试"];
+                [self notify:ok ? @"已保存贴图" : @"文件已变化或无法写入，请换个文件名或文件夹重试"];
             } else if (self->_pins) {
                 [self finishCopy:png request:request change:change];
             }
@@ -167,6 +224,9 @@ static NSData *SRPNGData(CGImageRef image) {
     if (!panel.visible || ![_pins containsObject:panel] || !panel.canBecomeKeyWindow) return;
     [panel makeFirstResponder:panel.contentView];
     [panel makeKeyAndOrderFront:nil];
+    // Preserve the visible stacking order across hide/show cycles.
+    [_pins removeObjectIdenticalTo:panel];
+    [_pins addObject:panel];
 }
 
 - (void)deferPinFocus {
@@ -255,13 +315,15 @@ static NSData *SRPNGData(CGImageRef image) {
     [self pinsChanged];
 }
 
-- (BOOL)hasHiddenPins {
-    for (NSWindow *panel in _pins) if (!panel.visible) return YES;
-    return NO;
+// A new pin can be visible while earlier references are hidden. Never
+// reveal those references when the user is trying to hide the visible one.
+- (BOOL)allPinsHidden {
+    for (NSWindow *panel in _pins) if (panel.visible) return NO;
+    return _pins.count != 0;
 }
 
 - (void)pinsChanged {
-    if (_onChange) _onChange(_pins.count, self.hasHiddenPins, _pins.count || self.hasPendingOperations);
+    if (_onChange) _onChange(_pins.count, self.allPinsHidden, _pins.count || self.hasPendingOperations);
 }
 
 - (void)toggleVisibility {
@@ -270,7 +332,7 @@ static NSData *SRPNGData(CGImageRef image) {
         return;
     }
     [self cancelPendingFocus];
-    BOOL show = self.hasHiddenPins;
+    BOOL show = self.allPinsHidden;
     for (NSWindow *panel in _pins) {
         if (show) [panel orderFrontRegardless];
         else [panel orderOut:nil];

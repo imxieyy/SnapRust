@@ -16,6 +16,11 @@ fn repaint_span(height: usize) -> usize {
     height / 6
 }
 
+// Shorter spans need a full pixel check before a seam is safe.
+fn minimum_anchor_span(height: usize) -> usize {
+    (height / 5).max(24)
+}
+
 /// Check the pixel dimensions before requesting a capture or allocating output.
 pub fn supported_size(width: u32, height: u32) -> bool {
     (64..=MAX_SIDE).contains(&width)
@@ -252,38 +257,77 @@ impl Rows {
                 *votes.entry(high).or_default() += 1;
             }
         }
-        // Even a short reverse overlap can expose a false forward match.
-        // Only enforce the minimum join length after ruling out ambiguity.
         votes.retain(|&shift, n| shift != 0 && *n >= MIN_ANCHORS);
         // Bound work on pathological repetitive textures.
         if votes.len() > 16 {
             return None;
         }
-        let mut candidates = votes.into_keys().filter(|&shift| {
-            if shift > 0 {
-                self.agrees(next, shift as usize)
+        self.resolve_shift(next, votes.into_keys())
+    }
+
+    fn resolve_shift(&self, next: &Self, shifts: impl Iterator<Item = i32>) -> Option<usize> {
+        let height = self.keys.len();
+        let mut forward = None;
+        let mut repeated_edges = Vec::new();
+        for shift in shifts {
+            let (old, new) = if shift > 0 {
+                (self, next)
             } else {
-                next.agrees(self, (-shift) as usize)
+                (next, self)
+            };
+            let distance = shift.unsigned_abs() as usize;
+            if !old.agrees(new, distance) {
+                continue;
             }
-        });
-        let shift = usize::try_from(candidates.next()?).ok()?;
-        candidates.next().is_none().then_some(shift)
+
+            // A repeated table line can also match the opposite edge. A
+            // short strip with no distinct row cannot locate a seam.
+            let overlap = height - distance;
+            if overlap < minimum_anchor_span(height)
+                && !(0..overlap).any(|y| old.anchor(y + distance, new, y))
+            {
+                repeated_edges.push(shift);
+                continue;
+            }
+            if shift < 0 || forward.is_some() {
+                return None;
+            }
+            forward = Some(shift);
+        }
+
+        // On a periodic page even a short reverse match can be genuine:
+        // moving back by one period minus d looks like moving ahead by d.
+        let shift = forward?;
+        for edge in repeated_edges {
+            let period = shift.abs_diff(edge) as usize;
+            if self.repeats(period) || next.repeats(period) {
+                return None;
+            }
+        }
+        Some(shift as usize)
+    }
+
+    fn repeats(&self, period: usize) -> bool {
+        period < self.keys.len()
+            && (period..self.keys.len()).all(|y| self.matches(y, self, y - period))
+    }
+
+    fn anchor(&self, y: usize, next: &Self, other: usize) -> bool {
+        next.keys[other].iter().any(|key| {
+            next.positions[key] == (other, other) && self.positions.get(key) == Some(&(y, y))
+        }) && self.matches(y, next, other)
     }
 
     fn align(&self, next: &Self, exact_overlap: impl FnOnce(usize) -> bool) -> Option<Join> {
         let d = self.unique_shift(next)?;
         let h = self.keys.len();
-        let min_overlap = (h / 5).max(24);
         // Require unique anchors spread across the overlap. A moving caret
         // or small floating card cannot establish a document scroll.
         let mut first = None;
         let mut last = 0;
         let mut anchors = 0;
         for y in 0..h - d {
-            if next.keys[y].iter().any(|key| {
-                next.positions[key] == (y, y) && self.positions.get(key) == Some(&(y + d, y + d))
-            }) && self.matches(y + d, next, y)
-            {
+            if self.anchor(y + d, next, y) {
                 first.get_or_insert(y);
                 last = y;
                 anchors += 1;
@@ -296,10 +340,10 @@ impl Rows {
         let overlap = h - d;
         // On a short text selection, blank lines can take up most of an
         // otherwise exact overlap. Verify every pixel before using it.
-        if span < min_overlap {
+        if span < minimum_anchor_span(h) {
             if overlap < h.div_ceil(10).max(24)
                 || anchors < 2 * MIN_ANCHORS
-                || span * 3 < overlap
+                || (span * 3 < overlap && !self.broad_motion(next, d))
                 || !exact_overlap(overlap)
                 || self.has_stationary_content(next)
             {
@@ -314,6 +358,19 @@ impl Rows {
             shift: d as u32,
             seam: last + 1,
         })
+    }
+
+    // A striped table can have only one distinctive line. Before accepting
+    // that narrow anchor span, require at least half a viewport of overlap
+    // and changes at both screen positions for half the shared rows. The
+    // caller still verifies every pixel, including the unsampled edges.
+    fn broad_motion(&self, next: &Self, d: usize) -> bool {
+        let overlap = self.keys.len() - d;
+        overlap >= self.keys.len().div_ceil(2)
+            && (0..overlap)
+                .filter(|&y| !self.matches(y, next, y) && !self.matches(y + d, next, y + d))
+                .nth(overlap.div_ceil(2) - 1)
+                .is_some()
     }
 
     // Ignore repeated blank rows, but reject a moving banner over a page

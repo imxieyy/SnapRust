@@ -94,7 +94,7 @@ pub(crate) fn toggle_all() {
     let pins = PINS.with_borrow(Clone::clone);
     // SAFETY: UI-thread snapshot. Keep the owner of a modal dialog visible.
     unsafe {
-        let show = pins.iter().any(|p| IsWindowVisible(p.hwnd) == 0);
+        let show = pins.iter().all(|p| IsWindowVisible(p.hwnd) == 0);
         for pin in pins {
             if !pin.output.busy() {
                 ShowWindow(pin.hwnd, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });

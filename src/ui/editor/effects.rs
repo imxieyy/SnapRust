@@ -58,13 +58,13 @@ impl Editor {
             return;
         }
         let image = self.flattened(self.selection_or_target());
-        self.state = EditorState::Export;
-        self.notice = match destination {
-            Destination::File(_) => "正在保存…",
-            Destination::Clipboard { .. } => "正在复制…",
-        }
-        .into();
-        output::start(self.session, image, destination);
+        let (state, notice) = match destination {
+            Destination::File(_) => (EditorState::Export, "正在保存…"),
+            Destination::Clipboard { .. } => (EditorState::Copying, "正在复制，Esc 取消"),
+        };
+        self.state = state;
+        self.notice = notice.into();
+        output::start(self.work_id, image, destination);
     }
 
     pub fn receive(
@@ -74,9 +74,15 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A text drag has its own request ID. Only the reader can match
-        // that ID, and a late reply must not reset the editor's state.
-        if session != self.session {
+        // A stale worker cannot reset a newer action, open a result
+        // dialog or overwrite the clipboard after cancellation.
+        let owner = match &reply {
+            EditorReply::Recognition(_) | EditorReply::Recaptured(_) | EditorReply::Exported(_) => {
+                self.work_id
+            }
+            _ => self.session,
+        };
+        if session != owner {
             if let EditorReply::Recognition(result) = reply {
                 self.reading_reply(session, result, cx);
             }
@@ -112,8 +118,9 @@ impl Editor {
             EditorReply::Recaptured(shot) => self.finish_recapture(shot, window),
             #[cfg(target_os = "macos")]
             EditorReply::ScreenLost => {
-                window.remove_window();
-                platform::message("显示器已断开，请重新截图。");
+                self.state = previous;
+                self.recover_display(window, cx);
+                return;
             }
             EditorReply::Recognition(result) => self.finish_recognition(result, window, cx),
             EditorReply::Dialog(result) => {
@@ -198,7 +205,7 @@ impl Editor {
 
         self.state = EditorState::Recognizing;
         self.notice = "正在本机识别…".into();
-        self.recognize_crop(crop, kind, self.session);
+        self.recognize_crop(crop, kind, self.work_id);
         // Keep fast requests quiet. Dropping this task cancels the one-shot
         // hint on completion or when the user closes the editor.
         self.recognition_hint = Some(cx.spawn(async move |editor, cx| {
@@ -207,7 +214,7 @@ impl Editor {
                 .await;
             let _ = editor.update(cx, |editor, cx| {
                 if editor.state == EditorState::Recognizing {
-                    editor.notice = "本机识别仍在进行，按 Esc 可退出".into();
+                    editor.notice = "本机识别仍在进行，按 Esc 取消识别".into();
                     cx.notify();
                 }
             });

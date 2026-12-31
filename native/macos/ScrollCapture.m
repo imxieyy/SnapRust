@@ -1,6 +1,7 @@
 // Only display the live scroll region and its controls. Capture, stitching
 // and the final decision to return to the editor belong to the caller.
 #import "ScrollCapture.h"
+#import "CaptureFocus.h"
 #import "SnapRust.h"
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
@@ -106,6 +107,9 @@ static SRScrollBar *activeBar;
     __weak NSView *_editor;
     __weak NSWindow *_source;
     NSRect _sourceFrame;
+    NSInteger _targetWindow;
+    uint32_t _height;
+    CFTimeInterval _lastFocusRepair;
     uint32_t _display;
     CGRect _screenBounds;
     NSArray<SRScrollPanel *> *_edges;
@@ -174,6 +178,8 @@ static SRScrollBar *activeBar;
     [center addObserver:self selector:@selector(sourceMoved:) name:NSWindowDidResizeNotification object:_source];
     [center addObserver:self selector:@selector(screensChanged:)
                 name:NSApplicationDidChangeScreenParametersNotification object:nil];
+    [center addObserver:self selector:@selector(barResigned:)
+                name:NSWindowDidResignKeyNotification object:self];
 
     // Wait for GPUI to release the editor borrow. Keep the window and its
     // original IOSurface intact; orderOut does not close or replace either.
@@ -185,13 +191,42 @@ static SRScrollBar *activeBar;
             return;
         }
         self->_edges = borderPanels(region);
+        // orderOut can return before WindowServer updates its hit test.
+        // Resolve the document below the editor while both are still visible.
+        NSPoint center = NSMakePoint(NSMidX(region), NSMidY(region));
+        self->_targetWindow = [SRScrollPanel windowNumberAtPoint:center
+                                belowWindowWithWindowNumber:source.windowNumber];
         self->_sourceHidden = YES;
         [source orderOut:nil];
         if (activeBar != self || self->_ending) return;
         for (NSWindow *edge in self->_edges) [edge orderFrontRegardless];
         [self makeKeyAndOrderFront:nil];
         if (!self.visible || source.visible) [self interrupt:YES];
+        else SRProtectCaptureFocus(self);
     });
+}
+
+// A click at the bottom of the document may not produce another frame.
+// Wait for the click to finish without monitoring mouse or keyboard events.
+- (void)barResigned:(NSNotification *)note {
+    if (_ending || _cancelled || activeBar != self) return;
+    pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+    int64_t delay = NSEvent.pressedMouseButtons ? 150 * NSEC_PER_MSEC : 0;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), dispatch_get_main_queue(), ^{
+        if (front && front == NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier)
+            [self recoverOverDocument];
+    });
+}
+
+- (void)recoverOverDocument {
+    if (activeBar != self || _ending || _cancelled || !self.visible || self.keyWindow ||
+        !_sourceHidden || !_source || _source.visible || NSApp.keyWindow || NSApp.modalWindow ||
+        NSEvent.pressedMouseButtons || !self.onActiveSpace) return;
+    if (_targetWindow <= 0 || CACurrentMediaTime() - _lastFocusRepair < 0.25 ||
+        [SRScrollPanel windowNumberAtPoint:NSEvent.mouseLocation belowWindowWithWindowNumber:0] != _targetWindow)
+        return;
+    _lastFocusRepair = CACurrentMediaTime();
+    [self makeKeyAndOrderFront:nil];
 }
 
 // Keep AppKit and Quartz coordinates separate. Hidden windows can lose
@@ -207,7 +242,7 @@ static SRScrollBar *activeBar;
 }
 
 - (void)updateHeight:(uint32_t)height status:(SRScrollStatus)status {
-    if (_ending || (_locked && status != SRScrollFinishing)) return;
+    if (_ending || _cancelled || (_locked && status != SRScrollFinishing)) return;
     switch (status) {
         case SRScrollInitial: _hint.stringValue = @"向下滚动"; break;
         case SRScrollAppended: _hint.stringValue = @"继续向下滚动"; break;
@@ -220,16 +255,22 @@ static SRScrollBar *activeBar;
         ? NSColor.systemOrangeColor : NSColor.whiteColor;
     _hint.toolTip = status == SRScrollMisaligned ? @"向上滚回上次拼接的位置，再缓慢向下滚动" : _hint.stringValue;
     _heightLabel.stringValue = [NSString stringWithFormat:@"高度 %u px", height];
+    if (height > _height && (status == SRScrollAppended || status == SRScrollLimit))
+        [self recoverOverDocument];
+    _height = height;
     if (status == SRScrollFinishing) [self lockControls];
 }
 
 - (void)lockControls {
     _locked = YES;
-    _finish.enabled = _cancel.enabled = NO;
+    _finish.enabled = NO;
+    _cancel.enabled = !_cancelled;
 }
 
 - (void)requestFinish:(BOOL)finish {
-    if (_locked || _ending || activeBar != self || !self.visible) return;
+    // A submitted Finish still has a final frame and conversion in flight.
+    // Let a single Cancel supersede it until Rust commits the result.
+    if (_cancelled || (finish && _locked) || _ending || activeBar != self || !self.visible) return;
     _cancelled = !finish;
     [self lockControls];
     sr_scroll_action(_token, finish);
@@ -266,7 +307,8 @@ static SRScrollBar *activeBar;
     // An interruption must revoke that request before the session ends.
     BOOL notify = !_cancelled && !_ending;
     _cancelled = YES;
-    if (notify) sr_scroll_action(_token, false);
+    if (notify && restore) sr_scroll_interrupted(_token);
+    else if (notify) sr_scroll_action(_token, false);
     // A display notification can arrive during a GPUI update. Revoke any
     // pending read now, then return focus outside the notification stack.
     // Closing the source must also revoke a previously queued restoration.
@@ -287,6 +329,7 @@ static SRScrollBar *activeBar;
         [editor setNeedsDisplay:YES];
         [source displayIfNeeded];
         [source makeKeyAndOrderFront:nil];
+        SRProtectCaptureFocus(source);
     }
     activeBar = nil;
 }

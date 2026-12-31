@@ -1,10 +1,36 @@
 //! Translate key presses into the same actions used by the toolbar.
 //! Moving a selection is a gesture, so it does not dismiss the tool palette.
-use super::{Action, Editor, StartMode, bindings};
+use super::{Action, Editor, EditorState, StartMode, bindings, reader};
 use crate::{platform::keys, selection, ui::toolbar::Edit};
 use gpui::{Context, KeyDownEvent, Window};
 
 impl Editor {
+    // Escape unwinds only the current operation. The OS owns a save
+    // panel, and an already confirmed file write must finish atomically.
+    fn cancel_pending(&mut self) -> bool {
+        match self.state {
+            EditorState::Scrolling => {
+                // The editor can receive Escape before AppKit hands focus
+                // to the bar. Dropping the task tears down its own Session.
+                self.scroll_task = None;
+            }
+            EditorState::Recognizing | EditorState::Recapturing | EditorState::Copying => {
+                self.work_id = reader::request_id();
+                self.recognition_hint = None;
+                if self.state == EditorState::Recapturing {
+                    self.crop = Some(self.last_valid_crop);
+                    self.invalidate_selection();
+                }
+            }
+            EditorState::Ready if self.more && !self.toolbar_order.editing() => self.more = false,
+            _ => return false,
+        }
+        self.state = EditorState::Ready;
+        self.notice.clear();
+        self.tooltip = None;
+        true
+    }
+
     pub(super) fn key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -12,11 +38,22 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         // The native text field owns typing, IME composition and editing shortcuts.
-        if self.pending_text.is_some() || self.scrolling() {
+        if self.pending_text.is_some() {
             return;
         }
         let stroke = &event.keystroke;
         let modifiers = stroke.modifiers;
+        if stroke.key == "escape"
+            && !modifiers.modified()
+            && (event.is_held || self.cancel_pending())
+        {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if self.scrolling() {
+            return;
+        }
         if self.toolbar_order.editing() {
             cx.stop_propagation();
             if let Some(edit) = Edit::from_key(event) {

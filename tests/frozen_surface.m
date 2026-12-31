@@ -58,13 +58,26 @@ static void sessionWindowOwners(void) {
     } mutableCopy];
     NSString *key = (__bridge NSString *)kCGWindowOwnerPID;
     window[key] = @(getpid());
-    assert(CGRectIsNull(selectableWindowFrame(window, screen)));
+    NSSet<NSNumber *> *pins = [NSSet setWithObject:@42];
+    window[(__bridge NSString *)kCGWindowNumber] = @42;
+    assert(CGRectIsNull(selectableWindowFrame(window, screen, nil)));
+    assert(CGRectEqualToRect(selectableWindowFrame(window, screen, pins), CGRectMake(30, 50, 80, 60)));
+    // Listed apps are excluded by default. An unlisted helper needs the
+    // inverse rule: explicitly drop its controls, never its visible pins.
+    assert(needsWindowException(getpid(), 42, true, pins));
+    assert(!needsWindowException(getpid(), 42, false, pins));
+    assert(!needsWindowException(getpid(), 43, true, pins));
+    assert(needsWindowException(getpid(), 43, false, pins));
+    assert(!needsWindowException(getpid(), 42, true, nil));
     window[key] = @(getppid());
-    assert(CGRectEqualToRect(selectableWindowFrame(window, screen), CGRectMake(30, 50, 80, 60)));
+    assert(CGRectEqualToRect(selectableWindowFrame(window, screen, pins), CGRectMake(30, 50, 80, 60)));
     sr_capture_parent(getppid());
-    assert(CGRectIsNull(selectableWindowFrame(window, screen)));
+    assert(CGRectIsNull(selectableWindowFrame(window, screen, pins)));
+    assert(!needsWindowException(getppid(), 42, true, pins));
+    assert(needsWindowException(getppid(), 42, false, pins));
     window[key] = @(INT32_MAX);
-    assert(CGRectEqualToRect(selectableWindowFrame(window, screen), CGRectMake(30, 50, 80, 60)));
+    assert(!needsWindowException(INT32_MAX, 42, false, pins));
+    assert(CGRectEqualToRect(selectableWindowFrame(window, screen, pins), CGRectMake(30, 50, 80, 60)));
 }
 
 static void selectedRegionGeometry(void) {

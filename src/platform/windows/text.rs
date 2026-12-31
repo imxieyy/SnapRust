@@ -24,7 +24,10 @@ use windows_sys::{
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Controls::{EM_REPLACESEL, EM_SCROLLCARET, EM_SETLIMITTEXT, EM_SETMARGINS, EM_SETSEL},
+            Controls::{
+                EM_CANUNDO, EM_REPLACESEL, EM_SCROLLCARET, EM_SETLIMITTEXT, EM_SETMARGINS,
+                EM_SETSEL, EM_UNDO,
+            },
             HiDpi::GetDpiForWindow,
             Input::{Ime::*, KeyboardAndMouse::*},
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
@@ -39,6 +42,8 @@ pub(crate) const SERVICE: TextInput = TextInput {
     prepare: |_| {},
     begin,
     commit,
+    style,
+    history,
     bounds: render::bounds,
     draw: render::draw,
 };
@@ -65,6 +70,56 @@ fn commit(window: &Window, session: SessionId) {
     }
 }
 
+fn draft(window: &Window, session: SessionId) -> Option<Rc<Field>> {
+    active().filter(|f| {
+        f.session == session
+            && owner(window) == Some(f.owner)
+            && f.outcome.get().is_none()
+            && !f.edit.get().is_null()
+    })
+}
+
+fn style(window: &Window, session: SessionId, size: f64, rgb: u32) {
+    let Some(field) = draft(window, session) else {
+        return;
+    };
+    // SAFETY: This thread owns the control. Keep the previous font alive
+    // until EDIT accepts the replacement, without borrowing across messages.
+    unsafe {
+        let scale = f64::from(GetDpiForWindow(field.owner)) / 96.;
+        let Some(face) = Face::new((size * scale) as f32) else {
+            return;
+        };
+        let [_, r, g, b] = rgb.to_be_bytes();
+        field.color.set(u32::from_le_bytes([r, g, b, 0]));
+        let font = face.font;
+        let _previous = field.face.replace(face);
+        SendMessageW(field.edit.get(), WM_SETFONT, font as usize, 1);
+        field.fit();
+    }
+}
+
+fn history(window: &Window, session: SessionId, redo: bool, apply: bool) -> bool {
+    let Some(field) = draft(window, session) else {
+        return false;
+    };
+    let edit = field.edit.get();
+    // SAFETY: The standard EDIT has a single reversible operation. Each
+    // successful EM_UNDO changes direction until the next text change.
+    unsafe {
+        if field.composing.get()
+            || redo != field.can_redo.get()
+            || SendMessageW(edit, EM_CANUNDO, 0, 0) == 0
+        {
+            return false;
+        }
+        if apply && SendMessageW(edit, EM_UNDO, 0, 0) == 0 {
+            return false;
+        }
+    }
+    true
+}
+
 const BEGIN: u32 = WM_APP + 0x421;
 const FINISH: u32 = WM_APP + 0x422;
 const RESIZE: u32 = WM_APP + 0x423;
@@ -88,8 +143,9 @@ struct Field {
     session: SessionId,
     id: usize,
     available: [i32; 4],
-    face: Face,
-    color: u32,
+    face: RefCell<Face>,
+    color: Cell<u32>,
+    can_redo: Cell<bool>,
     initial: Cell<Vec<u16>>,
     composing: Cell<bool>,
     outcome: Cell<Option<Outcome>>,
@@ -163,9 +219,10 @@ fn install(
             session,
             id,
             available,
-            face,
+            face: RefCell::new(face),
             reply,
-            color: u32::from_le_bytes([r, g, b, 0]),
+            can_redo: Cell::new(false),
+            color: Cell::new(u32::from_le_bytes([r, g, b, 0])),
             initial: Cell::new(edit_text(initial)),
             composing: Cell::new(false),
             outcome: Cell::new(None),
@@ -258,7 +315,8 @@ impl Field {
             if edit.is_null() || SetWindowSubclass(edit, Some(handler), self.id, 0) == 0 {
                 return false;
             }
-            SendMessageW(edit, WM_SETFONT, self.face.font as usize, 0);
+            let font = self.face.borrow().font;
+            SendMessageW(edit, WM_SETFONT, font as usize, 0);
             SendMessageW(edit, EM_SETLIMITTEXT, 16384, 0);
             SendMessageW(
                 edit,
@@ -297,7 +355,8 @@ impl Field {
 
     fn fit(&self) {
         let [_, _, max_w, max_h] = self.available;
-        let Some([w, h]) = self.face.measure(&self.content()) else {
+        let content = self.content();
+        let Some([w, h]) = self.face.borrow().measure(&content) else {
             return;
         };
         let w = (w + 12).max(72).min(max_w);
@@ -390,6 +449,13 @@ unsafe extern "system" fn handler(
                     }
                     return 0;
                 }
+                // Allow GPUI toolbar clicks without committing the EDIT on focus loss.
+                WM_MOUSEACTIVATE
+                    if GetFocus() == field.edit.get()
+                        && GetForegroundWindow() == field.panel.get() =>
+                {
+                    return MA_NOACTIVATE as LRESULT;
+                }
                 WM_NCDESTROY => field.finish(Outcome::Cancel),
                 WM_MOVE | WM_DPICHANGED => field.request(Outcome::Commit),
                 _ => {}
@@ -398,18 +464,19 @@ unsafe extern "system" fn handler(
             match msg {
                 WM_CTLCOLOREDIT if lp as HWND == field.edit.get() => {
                     let dc = wp as HDC;
-                    let [r, g, b, _] = field.color.to_le_bytes().map(u32::from);
+                    let [r, g, b, _] = field.color.get().to_le_bytes().map(u32::from);
                     let bg = if r * 3 + g * 6 + b > 1120 {
                         0x221916
                     } else {
                         0xfafafa
                     };
-                    SetTextColor(dc, field.color);
+                    SetTextColor(dc, field.color.get());
                     SetBkColor(dc, bg);
                     SetDCBrushColor(dc, bg);
                     return GetStockObject(DC_BRUSH) as LRESULT;
                 }
                 WM_COMMAND if lp as HWND == field.edit.get() && wp >> 16 == EN_CHANGE as usize => {
+                    field.can_redo.set(false);
                     PostMessageW(hwnd, RESIZE, id, 0);
                 }
                 RESIZE if wp == id => {
@@ -429,6 +496,14 @@ unsafe extern "system" fn handler(
             }
         } else if hwnd == field.edit.get() {
             match msg {
+                EM_UNDO | WM_UNDO => {
+                    let redo = field.can_redo.get();
+                    let done = DefSubclassProc(hwnd, msg, wp, lp);
+                    if done != 0 {
+                        field.can_redo.set(!redo);
+                    }
+                    return done;
+                }
                 WM_IME_STARTCOMPOSITION => field.composing.set(true),
                 WM_IME_ENDCOMPOSITION => field.composing.set(false),
                 WM_KILLFOCUS => field.request(Outcome::Commit),

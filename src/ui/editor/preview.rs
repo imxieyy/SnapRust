@@ -50,6 +50,28 @@ impl Preview {
             .map(|patch| (patch.region.bounds, &patch.texture))
     }
 
+    pub fn rgb(&self, frame: &FrozenFrame, [x, y]: [u32; 2]) -> [u8; 3] {
+        let [left, top, width, height] = frame.bounds();
+        let x = x.clamp(left, left + width - 1);
+        let y = y.clamp(top, top + height - 1);
+        self.pixel([x, y]).unwrap_or_else(|| {
+            let [r, g, b, _] = frame.get_pixel(x, y).0;
+            [r, g, b]
+        })
+    }
+
+    // Patch bytes already include every visible annotation in paint order.
+    // Read source pixels before the UI draws its tint, handles and crosshair.
+    fn pixel(&self, [x, y]: [u32; 2]) -> Option<[u8; 3]> {
+        let (bounds, texture) = self
+            .layers()
+            .find(|(rect, _)| crate::selection::contains(*rect, [x, y]))?;
+        let [left, top, width, _] = bounds;
+        let i = (y - top) as usize * width as usize + (x - left) as usize;
+        let [b, g, r, _] = texture.as_bytes(0)?.as_chunks::<4>().0[i];
+        Some([r, g, b])
+    }
+
     pub fn clear(&mut self, mut retire: impl FnMut(Arc<RenderImage>)) {
         for patch in self.patches.drain(..) {
             retire(patch.texture);
@@ -261,6 +283,13 @@ mod tests {
             preview.update(&frame, crop, all.iter(), layout, drop);
             if layout == Layout::Full && all.iter().any(|m| ink_bounds(crop, m).is_some()) {
                 assert_eq!(preview.layers().next().unwrap().0, crop);
+            }
+            for (rect, _) in preview.layers() {
+                let [x, y, w, h] = rect;
+                for [u, v] in [[x, y], [x + w / 2, y + h / 2], [x + w - 1, y + h - 1]] {
+                    let [r, g, b, _] = expected.get_pixel(u - crop[0], v - crop[1]).0;
+                    assert_eq!(preview.pixel([u, v]), Some([r, g, b]));
+                }
             }
             let changed = pixel_differences(&frame, crop, &preview, &expected);
             assert_eq!(changed, 0, "{:?}", mark.tool);

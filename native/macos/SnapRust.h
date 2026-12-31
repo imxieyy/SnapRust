@@ -9,6 +9,8 @@
 // One active scroll capture. The caller lends the crop for this call.
 // A frame callback borrows its CGImage only until Rust has copied it.
 void sr_scroll_action(uint64_t token, bool finish);
+// Stop reading immediately but retain rows already joined on display changes.
+void sr_scroll_interrupted(uint64_t token);
 void sr_scroll_capture(uint64_t token, uint32_t display, uint32_t width, uint32_t height,
                        const uint32_t crop[4], bool follow);
 // Main thread. Only the current long capture can own a live region sampler.
@@ -147,6 +149,10 @@ void sr_begin_inline_text(void *view, uint64_t token, double x, double y,
                           double width, double height, double fontSize, uint32_t rgb,
                           const char *initial);
 void sr_commit_inline_text(void *view, uint64_t token);
+// Main thread only. The view is borrowed for the call. History queries
+// and commands are confined to the active draft for this session.
+void sr_style_inline_text(void *view, uint64_t token, double fontSize, uint32_t rgb);
+bool sr_inline_history(void *view, uint64_t token, bool redo, bool apply);
 // InlineText.m calls these on the main thread, lending UTF-8 strings only
 // for the call. Rust resolves the live binding and queues an owned save reply.
 bool sr_inline_save_chord(const char *chord);

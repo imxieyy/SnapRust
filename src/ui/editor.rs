@@ -3,6 +3,8 @@
 //! subsequent operation. Only the view layer deals with toolbar layout.
 mod actions;
 pub(crate) mod bindings;
+#[cfg(target_os = "macos")]
+mod display;
 mod effects;
 #[cfg(all(test, windows, feature = "visual-test", debug_assertions))]
 mod interaction_tests;
@@ -48,11 +50,15 @@ enum EditorState {
     Scrolling,
     Dialog,
     Recognizing,
+    Copying,
     Export,
 }
 
 pub struct Editor {
     session: SessionId,
+    // Dialogs belong to this window. Workers need a new token after Esc
+    // because their old reply may arrive during a retry in the same window.
+    work_id: SessionId,
     mode: StartMode,
     capture: Capture,
     scroll_task: Option<gpui::Task<()>>,
@@ -91,14 +97,7 @@ pub struct Editor {
     toolbar_order: crate::ui::toolbar::Order,
 }
 
-fn pixel_hex(image: &crate::frame::FrozenFrame, [x, y]: Pos) -> String {
-    let [left, top, width, height] = image.bounds();
-    let [r, g, b, _] = image
-        .get_pixel(
-            x.clamp(left, left + width - 1),
-            y.clamp(top, top + height - 1),
-        )
-        .0;
+fn pixel_hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02X}{g:02X}{b:02X}")
 }
 
@@ -118,6 +117,7 @@ impl Editor {
         let bounds = capture.image.bounds();
         let mut this = Self {
             session,
+            work_id: session,
             mode: StartMode::Select,
             capture,
             scroll_task: None,
@@ -181,11 +181,6 @@ impl Editor {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    pub fn display_matches(&self, cx: &gpui::App) -> bool {
-        self.capture.display_matches(cx)
-    }
-
     fn size(&self) -> Pos {
         self.capture.screen_pixels
     }
@@ -193,7 +188,10 @@ impl Editor {
     pub(crate) fn can_close_window(&self) -> bool {
         !matches!(
             self.state,
-            EditorState::Dialog | EditorState::Export | EditorState::Scrolling
+            EditorState::Dialog
+                | EditorState::Export
+                | EditorState::Copying
+                | EditorState::Scrolling
         )
     }
 
@@ -253,7 +251,7 @@ impl Editor {
     }
 
     fn color_at_pointer(&self) -> String {
-        pixel_hex(&self.capture.image, self.pointer)
+        pixel_hex(self.preview.rgb(&self.capture.image, self.pointer))
     }
 
     fn confirm_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -276,8 +274,19 @@ impl Editor {
             self.last_valid_crop = crop;
             return;
         }
+        // A local image has no corresponding live desktop, including a
+        // screenshot rescued after its original display disappeared.
+        if self.fitted_image() {
+            self.crop = Some(self.last_valid_crop);
+            return;
+        }
         self.state = EditorState::Recapturing;
-        platform::recapture(self.session, self.capture.display, self.size(), crop);
+        platform::recapture(self.work_id, self.capture.display, self.size(), crop);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn recapture_owner(&self, request: SessionId) -> Option<SessionId> {
+        (self.state == EditorState::Recapturing && self.work_id == request).then_some(self.session)
     }
 
     // Both the preview and OCR describe the current selection's pixels.
@@ -366,7 +375,8 @@ mod tests {
         let image =
             image::RgbaImage::from_fn(3, 2, |x, y| image::Rgba([x as u8, 159, y as u8, 255]));
         let image = image.into();
-        assert_eq!(pixel_hex(&image, [1, 0]), "#019F00");
-        assert_eq!(pixel_hex(&image, [3, 2]), "#029F01");
+        let preview = preview::Preview::default();
+        assert_eq!(pixel_hex(preview.rgb(&image, [1, 0])), "#019F00");
+        assert_eq!(pixel_hex(preview.rgb(&image, [3, 2])), "#029F01");
     }
 }

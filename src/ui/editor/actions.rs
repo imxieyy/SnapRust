@@ -50,13 +50,19 @@ impl Editor {
         if self.scrolling() {
             return;
         }
+        if action == Action::Close && self.cancel_gesture() {
+            cx.notify();
+            return;
+        }
         self.toolbar_order.dismiss();
         if !platform::SERVICES.supports(action) {
             self.notice = "当前平台暂未提供此工具".into();
             cx.notify();
             return;
         }
-        if self.handle_reader_action(action) {
+        if self.handle_reader_action(action)
+            || (self.pending_text.is_some() && self.edit_text(action, window))
+        {
             cx.notify();
             return;
         }
@@ -87,6 +93,8 @@ impl Editor {
                     cx.notify();
                     return;
                 }
+                // A key event can precede the first redraw after a stroke or undo.
+                self.refresh_preview(window, self.preview.layout);
                 let color = self.color_at_pointer();
                 if !platform::copy_text(&color) {
                     self.notice = "剪贴板写入失败，请重试".into();

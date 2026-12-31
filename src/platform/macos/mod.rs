@@ -7,6 +7,8 @@ pub(crate) const SERVICES: EditorServices = EditorServices {
         prepare: prepare_inline_text,
         begin: begin_inline_text,
         commit: commit_inline_text,
+        style: style_inline_text,
+        history: inline_history,
         bounds: text_bounds,
         draw: draw_text,
     }),
@@ -132,6 +134,12 @@ pub fn run_ocr_worker() -> i32 {
 pub fn choose_ocr_region(token: SessionId) -> u32 {
     // SAFETY: The main-thread picker retains its completion, not a Rust view.
     unsafe { ffi::sr_select_ocr(token) }
+}
+
+pub fn finish_ocr_wait(token: SessionId) -> bool {
+    // SAFETY: Main-thread call. AppKit owns the picker and releases only
+    // the pending panel for this token. No pointer crosses the bridge.
+    unsafe { ffi::sr_finish_ocr_wait(token) }
 }
 
 pub fn show_ocr(token: SessionId, display: u32, text: &str) {
@@ -356,6 +364,17 @@ pub fn begin_inline_text(
             string(initial).as_ptr(),
         );
     }
+}
+
+fn style_inline_text(window: &Window, token: SessionId, size: f64, rgb: u32) {
+    // SAFETY: AppKit queues only a weak reference and copied style values
+    // on the main thread, in the same order as installation and commit.
+    unsafe { ffi::sr_style_inline_text(appkit(window), token, size, rgb) }
+}
+
+fn inline_history(window: &Window, token: SessionId, redo: bool, apply: bool) -> bool {
+    // SAFETY: The main-thread call borrows the live view only synchronously.
+    unsafe { ffi::sr_inline_history(appkit(window), token, redo, apply) }
 }
 
 pub fn commit_inline_text(window: &Window, token: SessionId) {

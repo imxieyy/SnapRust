@@ -41,7 +41,7 @@ fn start(cx: &mut App, is_session: bool) {
         async {}
     })
     .detach();
-    cx.observe_displays(|_, cx| close_editor_if_display_changed(cx))
+    cx.observe_displays(|_, cx| update_editor_display(cx))
         .detach();
 
     cx.spawn(async move |cx| {
@@ -252,6 +252,11 @@ impl SnapRust {
     }
 
     fn standalone_ocr_reply(&mut self, reply: EditorReply, display: platform::ScreenId) {
+        // Esc can arrive after Vision queued its reply but before presentation.
+        if !platform::finish_ocr_wait(self.session) {
+            self.request = ScreenRequest::Idle;
+            return;
+        }
         match reply {
             EditorReply::Recognition(Ok(Recognition::Text(text))) => {
                 // Keep the request until the user copies or dismisses the result.
@@ -271,15 +276,26 @@ impl SnapRust {
         let (Some(mode), Some(shot)) = (self.request.take_capture_mode(), capture) else {
             return;
         };
-        if !cx.update(|cx| shot.display_matches(cx)) {
-            platform::message("目标屏幕已断开或尺寸已变，请重新截图。");
-            return;
-        }
-
         self.session += 1;
         let session = self.session;
         let display = shot.display;
-        let options = editor_options(&shot);
+        // The display may disappear between capture and window creation.
+        // Keep the frozen pixels and suppress any automatic one-shot action.
+        let detached = !cx.update(|cx| shot.display_matches(cx));
+        let options = if detached {
+            let Some(primary) = cx.update(|cx| cx.primary_display()) else {
+                platform::message("没有可用显示器，请连接后重新截图。");
+                return;
+            };
+            let size = primary.bounds().size;
+            overlay_options(
+                primary.id().into(),
+                [0., 0.],
+                [size.width.to_f64(), size.height.to_f64()],
+            )
+        } else {
+            editor_options(&shot)
+        };
         // The sample ticket still needs a selection. A live crop has
         // already been chosen, even when it covers only part of a display.
         let (mode, action) = if shot.practice {
@@ -288,7 +304,11 @@ impl SnapRust {
             mode.editor_launch()
         };
         if let Some(editor) = super::open_editor(cx, options, shot, session, mode).await {
-            let _ = editor.update(cx, |view, window, _| {
+            let _ = editor.update(cx, |view, window, cx| {
+                if detached {
+                    view.recover_display(window, cx);
+                    return;
+                }
                 view.await_presentation(action);
                 platform::overlay(window, display, session, action.is_some());
             });
@@ -302,14 +322,9 @@ fn close_home(cx: &mut App) {
     }
 }
 
-fn close_editor_if_display_changed(cx: &mut App) {
+fn update_editor_display(cx: &mut App) {
     if let Some(handle) = current::<Editor>(cx) {
-        let _ = handle.update(cx, |view, window, cx| {
-            if !view.display_matches(cx) {
-                window.remove_window();
-                platform::message("显示器布局已改变，请重新截图。");
-            }
-        });
+        let _ = handle.update(cx, Editor::display_changed);
     }
 }
 

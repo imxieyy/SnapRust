@@ -9,7 +9,7 @@ use crate::{
 use gpui::{Context, Window};
 
 pub(super) struct TextDraft {
-    mark: Mark,
+    pub(super) mark: Mark,
     pub(super) target: Option<usize>,
     then: Option<Action>,
 }
@@ -79,6 +79,58 @@ impl Editor {
             u32::from_be_bytes([0, r, g, b]),
             &draft.mark.text,
         );
+    }
+
+    pub(super) fn history_available(&self, window: &Window, redo: bool) -> bool {
+        if self.pending_text.is_some() {
+            return platform::SERVICES
+                .text
+                .as_ref()
+                .is_some_and(|input| (input.history)(window, self.session, redo, false));
+        }
+        if redo {
+            self.annotations.can_redo()
+        } else {
+            self.annotations.can_undo()
+        }
+    }
+
+    pub(super) fn edit_text(&mut self, action: Action, window: &Window) -> bool {
+        let Some(input) = &platform::SERVICES.text else {
+            return false;
+        };
+        if matches!(action, Action::Undo | Action::Redo) {
+            (input.history)(window, self.session, action == Action::Redo, true);
+            return true;
+        }
+        let [sx, sy] = self.scale(window);
+        let Some(draft) = &mut self.pending_text else {
+            return false;
+        };
+        match action {
+            Action::Color(color) => {
+                let [_, r, g, b] = color.to_be_bytes();
+                draft.mark.color = [r, g, b];
+                if draft.target.is_none() {
+                    self.color = color;
+                }
+            }
+            Action::Width(width) => {
+                draft.mark.width = width * sx;
+                if draft.target.is_none() {
+                    self.width = width;
+                }
+            }
+            _ => return false,
+        }
+        let [r, g, b] = draft.mark.color;
+        (input.style)(
+            window,
+            self.session,
+            f64::from(draft.mark.font_size() / sy),
+            u32::from_be_bytes([0, r, g, b]),
+        );
+        true
     }
 
     pub(super) fn commit_text(&mut self, then: Option<Action>, window: &Window) {

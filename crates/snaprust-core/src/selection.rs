@@ -72,34 +72,52 @@ pub fn hit_handle(rect: Rect, [x, y]: Pos, tolerance: u32) -> Option<Handle> {
 #[derive(Clone, Copy)]
 pub enum Drag {
     New(Pos),
+    Reselect(Pos, Rect),
     Move(Pos, Rect),
-    Resize(Handle, Rect),
+    Resize(Handle, Rect, Pos),
 }
 
 impl Drag {
+    pub fn original(self) -> Option<Rect> {
+        match self {
+            Self::New(_) => None,
+            Self::Reselect(_, rect) | Self::Move(_, rect) | Self::Resize(_, rect, _) => Some(rect),
+        }
+    }
+
     pub fn update(self, [u, v]: Pos, size: Pos) -> Rect {
         match self {
-            Self::New([x, y]) => fit([x.min(u), y.min(v), u.abs_diff(x), v.abs_diff(y)], size),
+            Self::New([x, y]) | Self::Reselect([x, y], _) => {
+                fit([x.min(u), y.min(v), u.abs_diff(x), v.abs_diff(y)], size)
+            }
             Self::Move([x, y], rect) => {
                 translate(rect, u as i64 - x as i64, v as i64 - y as i64, size)
             }
-            Self::Resize(handle, rect) => handle.resize(rect, [u, v], size),
+            Self::Resize(handle, rect, [x, y]) => handle.resize(
+                rect,
+                [i64::from(u) - i64::from(x), i64::from(v) - i64::from(y)],
+                size,
+            ),
         }
     }
 }
 
 impl Handle {
-    fn resize(self, [x, y, w, h]: Rect, [u, v]: Pos, size: Pos) -> Rect {
+    fn resize(self, [x, y, w, h]: Rect, [dx, dy]: [i64; 2], size: Pos) -> Rect {
         use Handle::*;
-        // Moving an edge past its opposite stops at a one-pixel selection.
+        // The hit target extends beyond the painted grip. Move the original
+        // edge by exactly the pointer displacement and keep at least one pixel.
+        let edge = |start: u32, delta: i64, min: u32, max: u32| {
+            (i64::from(start) + delta).clamp(i64::from(min), i64::from(max)) as u32
+        };
         let (left, right) = match self {
-            TopLeft | Left | BottomLeft => (u.min(x + w - 1), x + w),
-            TopRight | Right | BottomRight => (x, u.max(x + 1)),
+            TopLeft | Left | BottomLeft => (edge(x, dx, 0, x + w - 1), x + w),
+            TopRight | Right | BottomRight => (x, edge(x + w, dx, x + 1, size[0])),
             Top | Bottom => (x, x + w),
         };
         let (top, bottom) = match self {
-            TopLeft | Top | TopRight => (v.min(y + h - 1), y + h),
-            BottomLeft | Bottom | BottomRight => (y, v.max(y + 1)),
+            TopLeft | Top | TopRight => (edge(y, dy, 0, y + h - 1), y + h),
+            BottomLeft | Bottom | BottomRight => (y, edge(y + h, dy, y + 1, size[1])),
             Left | Right => (y, y + h),
         };
         fit([left, top, right - left, bottom - top], size)
@@ -158,7 +176,14 @@ mod tests {
         assert_eq!(translate(original, -99, 500, [400, 200]), [0, 160, 200, 40]);
         for (handle, pos) in handles(original) {
             assert_eq!(hit_handle(original, pos, 0), Some(handle));
-            let movement = Drag::Resize(handle, original);
+            let movement = Drag::Resize(handle, original, pos);
+            let press = [pos[0] + 4, pos[1] - 3];
+            let offset = Drag::Resize(handle, original, press);
+            assert_eq!(offset.update(press, [400, 200]), original);
+            assert_eq!(
+                offset.update([press[0] + 4, press[1] + 3], [400, 200]),
+                movement.update([pos[0] + 4, pos[1] + 3], [400, 200])
+            );
             assert_eq!(movement.update(pos, [400, 200]), original);
             for p in [[0, 0], [400, 200], [67, 80]] {
                 let [x, y, w, h] = movement.update(p, [400, 200]);

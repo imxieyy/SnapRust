@@ -48,10 +48,11 @@ pub fn run(cx: &mut App) {
         assert!(events.is_empty());
         exercise_launcher(cx, &events).await;
         exercise_editor(cx).await;
+        exercise_gestures(cx, &events).await;
         exercise_modes(cx, &events).await;
         exercise_region(cx, &events).await;
         println!(
-            "Status menu region, full screen, OCR and QR, 12 launcher actions, 10 editor modes, shortcut settings, region capture, toolbar sorting, shared 12-color palette, opaque covers, shape edits, inline text re-editing, OCR, QR and long-image review checks passed."
+            "Status menu region, full screen, OCR and QR, 12 launcher actions, 10 editor modes, shortcut settings, region capture, toolbar sorting, shared 12-color palette, opaque covers, shape edits, gesture cancellation, draft history, visible-color sampling, inline text re-editing, OCR, QR, display recovery and long-image review checks passed."
         );
         cx.update(|cx| cx.quit());
     })
@@ -79,7 +80,98 @@ async fn exercise_region(cx: &mut AsyncApp, events: &async_channel::Receiver<Eve
         .unwrap();
     verify_vision(events, StartMode::Ocr).await;
     editor
-        .update(cx, |_, window, _| window.remove_window())
+        .update(cx, |view, window, cx| {
+            view.check_display_recovery(crop, window, cx);
+            window.remove_window();
+        })
+        .unwrap();
+}
+
+// Use a full synthetic background so a buggy expansion could never read
+// outside the test image. The second window covers the empty click target.
+async fn exercise_gestures(cx: &mut AsyncApp, events: &async_channel::Receiver<Event>) {
+    let mut shot = Capture::practice(0, [1120., 700.]);
+    shot.windows.push([120, 80, 1720, 1020]);
+    let editor = cx
+        .open_window(options_for(1120., 700.), move |window, cx| {
+            cx.new(|cx| Editor::new(shot, 102, StartMode::Select, window, cx))
+        })
+        .await
+        .unwrap();
+    let window = editor.into();
+    let drag = |x, y| {
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(px(x), px(y)),
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        })
+    };
+    click(window, cx, 410., 305.);
+    click(window, cx, 228., 109.);
+    for (x, y) in [(974., 330.), (1000., 330.), (974., 380.)] {
+        dispatch(window, cx, down(974., 330.));
+        dispatch(window, cx, drag(1000., 375.));
+        dispatch(window, cx, up(x, y));
+        editor
+            .update(cx, |view, _, _| view.check_gesture_state(0))
+            .unwrap();
+    }
+    click(window, cx, 974., 330.);
+    dispatch(window, cx, key("x"));
+    dispatch(window, cx, down(350., 285.));
+    dispatch(window, cx, up(460., 285.));
+    editor
+        .update(cx, |view, _, _| view.check_gesture_state(0))
+        .unwrap();
+    dispatch(window, cx, down(350., 285.));
+    dispatch(window, cx, up(460., 350.));
+    for (x, y) in [(280., 180.), (228., 109.), (974., 330.)] {
+        dispatch(window, cx, down(x, y));
+        dispatch(window, cx, drag(560., 375.));
+        dispatch(window, cx, key("escape"));
+        dispatch(window, cx, up(560., 375.));
+        editor
+            .update(cx, |view, _, _| view.check_gesture_state(1))
+            .unwrap();
+    }
+    dispatch(window, cx, key("t"));
+    click(window, cx, 520., 360.);
+    click(window, cx, 367., TOOLBAR_Y);
+    editor
+        .update(cx, |view, w, cx| view.check_empty_draft(w, cx))
+        .unwrap();
+    click(window, cx, 605., 396.);
+    let Event::Editor {
+        session: 102,
+        reply: reply @ EditorReply::Dialog(_),
+    } = events.recv().await.unwrap()
+    else {
+        panic!("expected empty draft");
+    };
+    editor
+        .update(cx, |view, window, cx| {
+            view.receive(102, reply, window, cx);
+            view.check_gesture_state(1);
+            view.check_cancelled_work(window, cx);
+        })
+        .unwrap();
+    // Start a real QR request in the hidden editor, cancel it and deliver
+    // its late reply. No results panel may open over the preserved cover.
+    dispatch(window, cx, key("q"));
+    dispatch(window, cx, key("escape"));
+    let Event::Editor {
+        session,
+        reply: reply @ EditorReply::Recognition(_),
+    } = events.recv().await.unwrap()
+    else {
+        panic!("expected a QR callback after cancellation")
+    };
+    editor
+        .update(cx, |view, window, cx| {
+            view.receive(session, reply, window, cx);
+            view.check_gesture_state(1);
+            window.remove_window();
+        })
         .unwrap();
 }
 
@@ -181,6 +273,9 @@ async fn exercise_editor(cx: &mut AsyncApp) {
             }
         } else if name == "compact" {
             // The leftmost cell opens the six overflow actions.
+            click(handle.into(), cx, 27., 389.);
+            handle.update(cx, |v, _, _| v.check_more_open()).unwrap();
+            dispatch(handle.into(), cx, key("escape"));
             click(handle.into(), cx, 27., 389.);
             handle.update(cx, |v, _, _| v.check_more_open()).unwrap();
         }
@@ -417,6 +512,9 @@ async fn exercise_inline_text(
             crate::platform::type_sample(window);
         })
         .unwrap();
+    click(editor.into(), cx, 825., 596.); // Blue while the field owns focus.
+    click(editor.into(), cx, 557., 596.); // Largest size.
+    editor.update(cx, |v, _, _| v.check_text_input()).unwrap();
     click(editor.into(), cx, RECTANGLE_X, TOOLBAR_Y);
     let Event::Editor {
         session: 101,

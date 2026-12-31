@@ -157,6 +157,93 @@ fn ambiguous_or_blank_content_never_extends_the_page() {
 }
 
 #[test]
+fn repeated_table_edges_do_not_veto_a_distinct_body() {
+    // Scrolling by 320 leaves 828 shared rows. Two decorative bands also
+    // match at +/-1120, but none of those 28 rows identifies a location.
+    let document = RgbaImage::from_fn(160, 1468, |x, y| {
+        let line = match y {
+            570..598 => y - 570,
+            1440..1468 => y - 1440,
+            1120..1148 => y - 800,
+            _ => y,
+        };
+        Rgba([line as u8, (line >> 8) as u8, x as u8, 255])
+    });
+    let frame = |y| image::imageops::crop_imm(&document, 0, y, 160, 1148).to_image();
+    let mut stitcher = Stitcher::new(frame(0)).unwrap();
+    assert_eq!(stitcher.push(frame(320)), Added(320));
+    assert_eq!(stitcher.push(frame(0)), NoMatch);
+    assert_eq!(stitcher.finish(), document);
+}
+
+#[test]
+fn short_viewport_keeps_scrolling_past_a_repeated_line_at_the_edge() {
+    // After a 32 px step the first 40 rows also match the previous bottom
+    // edge. That repeated line has no unique anchors at the 240 px offset.
+    let document = RgbaImage::from_fn(1000, 280 + 40 * 32, |x, y| {
+        let line = match y {
+            720..760 => y - 208,
+            _ => y,
+        };
+        Rgba([line as u8, (line >> 8) as u8, x as u8, 255])
+    });
+    let frame = |y| image::imageops::crop_imm(&document, 0, y, 1000, 280).to_image();
+    let mut stitcher = Stitcher::new(frame(0)).unwrap();
+    for step in 1..=40 {
+        assert_eq!(stitcher.push(frame(step * 32)), Added(32), "step {step}");
+    }
+    assert_eq!(stitcher.finish(), document);
+}
+
+#[test]
+fn a_single_distinct_line_needs_exact_overlap_and_motion_across_the_page() {
+    let page = |striped: bool| {
+        RgbaImage::from_fn(180, 312, |x, y| {
+            if (116..146).contains(&y) {
+                Rgba([y as u8, x as u8, 90, 255])
+            } else if striped && (y / 32) % 2 == 0 {
+                Rgba([220, 232, 250, 255])
+            } else {
+                Rgba([255; 4])
+            }
+        })
+    };
+    for striped in [true, false] {
+        let document = page(striped);
+        let frame = |y| image::imageops::crop_imm(&document, 0, y, 180, 280).to_image();
+        let mut stitcher = Stitcher::new(frame(0)).unwrap();
+        let mut changed = frame(32);
+        changed[(0, 10)][0] = 0;
+        assert_eq!(stitcher.push(changed), NoMatch);
+        if striped {
+            assert_eq!(stitcher.push(frame(32)), Added(32));
+            assert_eq!(stitcher.finish(), document);
+        } else {
+            // A label moving on a stationary blank panel has the same anchors.
+            assert_eq!(stitcher.push(frame(32)), NoMatch);
+            assert_eq!(stitcher.finish(), frame(0));
+        }
+    }
+}
+
+#[test]
+fn even_a_tiny_reverse_overlap_can_expose_a_periodic_page() {
+    // A jump back almost a full period also looks like a small forward step.
+    for period in [280, 290, 300, 310] {
+        let frame = |offset| {
+            RgbaImage::from_fn(128, 300, |x, y| {
+                let line: u32 = (y + offset) % period;
+                Rgba([line as u8, (line >> 8) as u8, x as u8, 255])
+            })
+        };
+        let first = frame(285);
+        let mut stitcher = Stitcher::new(first.clone()).unwrap();
+        assert_eq!(stitcher.push(frame(0)), NoMatch, "period {period}");
+        assert_eq!(stitcher.finish(), first);
+    }
+}
+
+#[test]
 fn document_with_line_spacing_does_not_require_unique_blank_rows() {
     let lines = |h, offset| {
         RgbaImage::from_fn(160, h, |x, y| {

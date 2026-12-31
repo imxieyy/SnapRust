@@ -14,6 +14,8 @@ pub(crate) enum Signal {
     Frame(Option<RgbaImage>),
     #[cfg(target_os = "macos")]
     Idle,
+    #[cfg(target_os = "macos")]
+    Interrupted,
     Finish,
     Cancel,
 }
@@ -50,6 +52,11 @@ pub(crate) fn action(token: u64, finish: bool) {
             Signal::Cancel
         },
     );
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn interrupt(token: u64) {
+    deliver(token, Signal::Interrupted);
 }
 
 pub(crate) fn frame(token: u64, image: Option<RgbaImage>) {
@@ -167,6 +174,7 @@ mod tests {
         action(18, false);
         #[cfg(target_os = "macos")]
         {
+            interrupt(18);
             idle(18);
             idle(19);
             assert!(matches!(rx.try_recv(), Ok(Signal::Idle)));
@@ -181,6 +189,16 @@ mod tests {
             crop: [0; 4],
             signals: rx,
         };
+        #[cfg(target_os = "macos")]
+        {
+            interrupt(19);
+            assert!(matches!(
+                session.signals.try_recv(),
+                Ok(Signal::Interrupted)
+            ));
+            interrupt(19);
+            assert!(!session.cancelled());
+        }
         frame(19, None);
         action(19, false);
         assert!(session.cancelled());

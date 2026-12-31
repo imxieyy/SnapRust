@@ -17,8 +17,8 @@ use std::sync::{
 };
 
 // Editor sessions count up from one. Use the upper half of the token space
-// for individual drags, so reselecting or leaving OCR invalidates old replies.
-fn request_id() -> SessionId {
+// for individual drags and editor work restarted after cancellation.
+pub(super) fn request_id() -> SessionId {
     static NEXT: AtomicU64 = AtomicU64::new(1 << 63);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }

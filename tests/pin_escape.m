@@ -20,12 +20,21 @@ void sr_command(int command) { (void)command; abort(); }
 @end
 
 static __weak TestPanel *testKey;
+static __weak TestPanel *front;
 // The test never observes or changes the user's active application.
 @interface TestController : SRPinController
 @property pid_t simulatedFront;
+@property NSUInteger copies, saves;
 @end
 @implementation TestController
 - (pid_t)frontmostPID { return self.simulatedFront; }
+- (void)exportImage:(CGImageRef)image toURL:(NSURL *)file {
+    if (file) [super exportImage:image toURL:file];
+    else {
+        assert(CGImageGetWidth(image) == 16);
+        ++_copies;
+    }
+}
 @end
 
 static TestController *pins;
@@ -37,8 +46,9 @@ static TestController *pins;
 - (void)makeKeyAndOrderFront:(id)sender {
     assert(self.shown && self.canBecomeKeyWindow);
     testKey = self;
+    front = self;
 }
-- (void)orderFrontRegardless { self.shown = YES; }
+- (void)orderFrontRegardless { self.shown = YES; front = self; }
 - (void)orderOut:(id)sender {
     if (testKey == self) testKey = nil;
     self.shown = NO;
@@ -222,6 +232,9 @@ static void testHoverTools(void) {
     [view layoutSubtreeIfNeeded];
     NSView *tools = view.subviews.firstObject;
     assert(tools && !tools.hidden && tools.subviews.count == 3);
+    assert([SRVisiblePinWindowIDs() containsObject:@(pin.windowNumber)]);
+    [view layoutSubtreeIfNeeded];
+    assert(tools.hidden && pin.visible);
     [view mouseExited:hover(NSEventTypeMouseExited)];
     assert(tools.hidden);
     [view mouseEntered:hover(NSEventTypeMouseEntered)];
@@ -231,13 +244,117 @@ static void testHoverTools(void) {
     drain();
 }
 
+static void testCaptureVisibility(void) {
+    TestPanel *first = newPin(nil);
+    TestPanel *second = newPin(nil);
+    TestPanel *toast = panel();
+    second.alphaValue = 0.5;
+    NSSet *snapshot = SRVisiblePinWindowIDs();
+    assert([snapshot containsObject:@(first.windowNumber)]);
+    assert([snapshot containsObject:@(second.windowNumber)]);
+    assert(![snapshot containsObject:@(toast.windowNumber)]);
+    [pins toggleVisibility];
+    assert(!SRVisiblePinWindowIDs().count && snapshot.count == 2);
+    [pins toggleVisibility];
+    assert([SRVisiblePinWindowIDs() isEqualToSet:snapshot]);
+    [pins closePanel:first];
+    assert([SRVisiblePinWindowIDs() isEqualToSet:[NSSet setWithObject:@(second.windowNumber)]]);
+    [pins closeAll];
+    [toast close];
+    drain();
+    assert(!SRVisiblePinWindowIDs().count);
+}
+
+static BOOL command(TestPanel *pin, NSString *key, NSEventModifierFlags extra, BOOL repeat) {
+    NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+        modifierFlags:NSEventModifierFlagCommand | extra timestamp:1 windowNumber:pin.windowNumber
+        context:nil characters:key charactersIgnoringModifiers:key isARepeat:repeat keyCode:0];
+    return [pin performKeyEquivalent:event];
+}
+
+@interface ShortcutProbe : TestController
+@end
+@implementation ShortcutProbe
+- (void)saveImage:(CGImageRef)image {
+    assert(CGImageGetWidth(image) == 16);
+    self.saves++;
+}
+@end
+
+@interface SRPinView (ZoomTests)
+- (void)zoom:(CGFloat)scale anchor:(NSPoint)anchor;
+@end
+
+static void testEdgeReset(void) {
+    NSScreen *left = NSScreen.screens.firstObject;
+    for (NSScreen *screen in NSScreen.screens)
+        if (NSMinX(screen.frame) < NSMinX(left.frame)) left = screen;
+    NSRect area = left.visibleFrame;
+    NSRect frame = NSMakeRect(NSMinX(area) + 30, NSMidY(area), 128, 96);
+    TestPanel *pin = panel();
+    [pin setFrame:frame display:NO];
+    CGDataProviderRef provider = makeProvider(NULL, 128 * 96 * 4, NULL);
+    CGImageRef image = SRCreatePinImage(provider, 128, 96, 128 * 4, false);
+    CGDataProviderRelease(provider);
+    SRPinView *view = [[SRPinView alloc] initWithImage:image frame:frame controller:pins];
+    CGImageRelease(image);
+    pin.contentView = view;
+    [pins trackPin:pin closing:nil];
+    [view zoom:5 anchor:frame.origin];
+    assert(NSWidth(pin.frame) > 256);
+    [pin setFrameOrigin:NSMakePoint(NSMinX(area) + 36 - NSWidth(pin.frame), NSMidY(area))];
+    NSEvent *event = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown
+        location:NSMakePoint(NSWidth(pin.frame) - 12, 32) modifierFlags:0 timestamp:1
+        windowNumber:pin.windowNumber context:nil eventNumber:0 clickCount:2 pressure:1];
+    [view mouseDown:event];
+    assert(NSEqualSizes(pin.frame.size, frame.size));
+    assert(NSWidth(NSIntersectionRect(area, pin.frame)) >= 48);
+    [pins closeAll];
+    drain();
+}
+
+static void testPinShortcuts(void) {
+    TestController *original = pins;
+    pins = [ShortcutProbe new];
+    TestPanel *first = newPin(nil), *second = newPin(nil);
+    drain();
+    assert(!command(first, @"c", 0, NO));
+    assert(!command(second, @"s", NSEventModifierFlagShift, NO));
+    assert(command(second, @"s", 0, YES));
+    assert(!pins.copies && !pins.saves);
+    assert(command(second, @"c", 0, NO) && command(second, @"s", 0, NO));
+    assert(pins.copies == 1 && pins.saves == 1);
+    second.alphaValue = 0.5;
+    assert(command(second, @"0", 0, NO));
+    assert(second.alphaValue == 1);
+    BOOL reachable = NO;
+    for (NSScreen *screen in NSScreen.screens)
+        reachable |= NSContainsRect(screen.visibleFrame, second.frame);
+    assert(reachable);
+    click(first);
+    [pins toggleVisibility];
+    assert(!command(first, @"s", 0, NO) && pins.saves == 1);
+    [pins toggleVisibility];
+    assert(front == first);
+    [pins toggleVisibility];
+    TestPanel *third = newPin(nil);
+    assert(!first.visible && third.visible);
+    [pins toggleVisibility];
+    assert(!first.visible && !second.visible && !third.visible);
+    [pins toggleVisibility];
+    assert(first.visible && second.visible && third.visible && front == third);
+    [pins invalidate];
+    pins = original;
+    drain();
+}
+
 static void testPinMenuState(void) {
     __block NSUInteger count = 0;
     __block BOOL hidden = NO;
     __block BOOL busy = NO;
-    pins.onChange = ^(NSUInteger total, BOOL anyHidden, BOOL inUse) {
+    pins.onChange = ^(NSUInteger total, BOOL allHidden, BOOL inUse) {
         count = total;
-        hidden = anyHidden;
+        hidden = allHidden;
         busy = inUse;
     };
     TestPanel *first = newPin(nil);
@@ -245,6 +362,11 @@ static void testPinMenuState(void) {
     assert(count == 2 && !hidden && busy && !pins.hasPendingOperations);
     [pins toggleVisibility];
     assert(count == 2 && hidden && busy && !pins.hasPendingOperations);
+    TestPanel *third = newPin(nil);
+    assert(count == 3 && !hidden && third.visible && !first.visible);
+    [pins toggleVisibility];
+    assert(count == 3 && hidden && !third.visible && !first.visible);
+    [pins closePanel:third];
     [pins toggleVisibility];
     assert(count == 2 && !hidden);
     [pins closePanel:first];
@@ -326,6 +448,39 @@ static void testPendingSavePanel(void) {
     NSData *encoded = [NSData dataWithContentsOfURL:file];
     assert([NSFileManager.defaultManager removeItemAtURL:file error:nil]);
     assert(encoded.length && idle == 2 && !probe.hasPendingOperations && probe.completions == 1);
+    [probe invalidate];
+}
+
+static void testConflictingSave(void) {
+    NSData *other = [@"new file" dataUsingEncoding:NSUTF8StringEncoding];
+    NSURL *directory = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
+        URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    assert([fm createDirectoryAtURL:directory withIntermediateDirectories:NO attributes:nil error:nil]);
+    NSURL *file = [directory URLByAppendingPathComponent:@"测试.png"];
+    SessionProbe *probe = [SessionProbe new];
+    for (int pass = 0; pass < 3; ++pass) {
+        beginPinSave(probe);
+        // Insert or replace a competing file after selection, before encoding.
+        __block BOOL inject = pass < 2;
+        probe.onChange = ^(NSUInteger count, BOOL hidden, BOOL busy) {
+            assert(!count && !hidden);
+            if (inject && busy) {
+                inject = NO;
+                assert([other writeToURL:file atomically:YES]);
+            }
+        };
+        [probe respondToSave:file];
+        for (int i = 0; i < 100 && probe.hasPendingOperations; ++i)
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+        assert(!probe.hasPendingOperations && !inject);
+        NSData *result = [NSData dataWithContentsOfURL:file];
+        if (pass < 2) assert([result isEqualToData:other]);
+        else assert([NSBitmapImageRep imageRepWithData:result].pixelsWide == 2);
+        assert([fm contentsOfDirectoryAtPath:directory.path error:nil].count == 1);
+        probe.onChange = nil;
+    }
+    assert([fm removeItemAtURL:directory error:nil]);
     [probe invalidate];
 }
 
@@ -501,9 +656,13 @@ int main(void) {
         testSharedPinSource(8);
         testSharedPinSource(64);
         testPinMenuState();
+        testPinShortcuts();
+        testEdgeReset();
+        testConflictingSave();
         testPendingSavePanel();
         testConcurrentPinExports();
         testHoverTools();
+        testCaptureVisibility();
         testSourceHandoff(NSPopUpMenuWindowLevel);
         testSourceHandoff(NSNormalWindowLevel);
         testAnnotatedPin();
@@ -512,7 +671,7 @@ int main(void) {
         testFocusGuards();
         [pins invalidate];
         pins = nil;
-        puts("PASS: Pin lifetime, save panel, session activity, menu state, Escape, focus handoff, multiple pins and modifiers");
+        puts("PASS: Pin lifetime, safe saves, menu state, focused shortcuts, reachable reset, layering and visibility");
     }
     return 0;
 }

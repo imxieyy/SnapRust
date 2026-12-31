@@ -196,6 +196,39 @@ static void testSaveEditedText(NSView *editor) {
     saveBinding = @"cmd-s";
 }
 
+static void testToolbar(NSView *editor) {
+    void *view = (__bridge void *)editor;
+    NSTextView *field = begin(editor, 50, @"");
+    assert(!sr_inline_history(view, 50, false, true));
+    assert(!sr_inline_history(view, 50, true, false));
+    NSRange insertion = NSMakeRange(NSNotFound, 0);
+    [field insertText:@"文字" replacementRange:insertion];
+    field.selectedRange = NSMakeRange(0, 1);
+    sr_style_inline_text(view, 49, 40, 0x000000);
+    drain();
+    assert(field.font.pointSize == 22);
+    sr_style_inline_text(view, 50, 30, 0x00ff00);
+    drain();
+    assert(field.font.pointSize == 30 && [field.string isEqual:@"文字"]);
+    assert([field.textColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace].greenComponent == 1);
+    assert(NSEqualRanges(field.selectedRange, NSMakeRange(0, 1)));
+    assert(editor.window.firstResponder == field && !replies);
+    assert(sr_inline_history(view, 50, false, false));
+    assert(sr_inline_history(view, 50, false, true));
+    assert(!field.string.length && sr_inline_history(view, 50, true, true));
+    assert([field.string isEqual:@"文字"]);
+    assert(field.font.pointSize == 30);
+    assert([field.textColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace].greenComponent == 1);
+    field.selectedRange = NSMakeRange(field.string.length, 0);
+    [field setMarkedText:@"ji" selectedRange:NSMakeRange(2,0) replacementRange:insertion];
+    sr_style_inline_text(view, 50, 25, 0xff5147);
+    drain();
+    assert(field.hasMarkedText && !sr_inline_history(view, 50, false, true));
+    [field insertText:@"记" replacementRange:insertion];
+    key(field, kVK_Return, 0);
+    checkFinished(editor, field, @"文字记");
+}
+
 static void testCommit(NSView *editor) {
     NSTextView *field = begin(editor, 43, @"");
     // Overflow scrolls inside the crop without moving the top-left anchor,
@@ -232,6 +265,7 @@ int main(void) {
         testCancellation(editor);
         testReopen(editor);
         testSaveEditedText(editor);
+        testToolbar(editor);
         testCommit(editor);
         puts("PASS: inline text focus, IME, re-editing, isolated undo, Escape, custom save and single commit");
     }

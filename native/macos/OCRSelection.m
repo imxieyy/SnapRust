@@ -1,8 +1,11 @@
 #import "OCRSelection.h"
+#import "SnapRust.h"
 #import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
 
 @interface SRSelectionPanel : NSPanel
+@property(nonatomic) uint64_t ocrToken;
+@property(nonatomic, readonly) BOOL waitCancelled;
 - (instancetype)initWithFrame:(NSRect)frame;
 - (void)beginWithWindows:(NSArray<NSValue *> *)windows completion:(void (^)(CGRect))completion;
 - (BOOL)finish:(CGRect)region;
@@ -278,6 +281,7 @@ static NSView *crosshairView(NSView *parent) {
 @end
 
 static SRSelectionPanel *activePanel;
+static SRSelectionPanel *waitingOCR;
 static void (^pickerObserver)(NSTimeInterval);
 
 void SRMeasurePickerOnly(void (^observer)(NSTimeInterval)) {
@@ -355,6 +359,40 @@ bool SRIsMeasuringPickerOnly(void) { return pickerObserver != nil; }
 
 - (void)cancel:(NSNotification *)notification { [self finish:CGRectNull]; }
 
+// Reuse the picker so Escape stays local while Vision is running. The
+// capture filter excludes this panel along with the rest of our controls.
+- (void)waitForRecognition {
+    waitingOCR = self;
+    self.ignoresMouseEvents = YES;
+    self.acceptsMouseMovedEvents = NO;
+    NSTextField *label = [NSTextField labelWithString:@"正在识别    Esc 取消"];
+    label.textColor = NSColor.whiteColor;
+    [label sizeToFit];
+    NSRect frame = NSInsetRect(label.frame, -12, -7);
+    frame.origin = NSMakePoint(NSMinX(self.frame) + 16, NSMinY(self.frame) + 16);
+    NSView *view = [[NSView alloc] initWithFrame:(NSRect){NSZeroPoint, frame.size}];
+    view.wantsLayer = YES;
+    view.layer.backgroundColor = [NSColor colorWithWhite:0.1 alpha:0.86].CGColor;
+    view.layer.cornerRadius = 5;
+    [label setFrameOrigin:NSMakePoint(12, 7)];
+    [view addSubview:label];
+    [self makeFirstResponder:self];
+    self.contentView = view;
+    [self setFrame:frame display:YES];
+}
+
+- (void)sendEvent:(NSEvent *)event {
+    if (self == waitingOCR && event.type == NSEventTypeKeyDown && event.keyCode == kVK_Escape) {
+        if (!_waitCancelled && !event.isARepeat && self.keyWindow) {
+            _waitCancelled = YES;
+            [self orderOut:nil];
+            sr_dialog_done(self.ocrToken, SRDialogOCR, NULL);
+        }
+        return;
+    }
+    [super sendEvent:event];
+}
+
 - (BOOL)finish:(CGRect)region {
     if (self != activePanel || !_completion) return NO;
     void (^completion)(CGRect) = _completion;
@@ -362,8 +400,12 @@ bool SRIsMeasuringPickerOnly(void) { return pickerObserver != nil; }
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center removeObserver:self name:NSApplicationDidChangeScreenParametersNotification object:nil];
     [center removeObserver:self name:NSWindowDidResignKeyNotification object:self];
-    [self orderOut:nil];
-    [self close];
+    if (self.ocrToken && !CGRectIsEmpty(region) && !pickerObserver) {
+        [self waitForRecognition];
+    } else {
+        [self orderOut:nil];
+        [self close];
+    }
     activePanel = nil;
     completion(pickerObserver ? CGRectNull : region);
     if (pickerObserver) pickerObserver(_presentedAt);
@@ -371,13 +413,25 @@ bool SRIsMeasuringPickerOnly(void) { return pickerObserver != nil; }
 }
 @end
 
-void SRChooseRegion(NSScreen *screen, NSArray<NSValue *> *windows, void (^completion)(CGRect)) {
+bool sr_finish_ocr_wait(uint64_t token) {
+    NSCAssert(NSThread.isMainThread, @"OCR progress belongs to the main thread");
+    SRSelectionPanel *panel = waitingOCR;
+    if (!panel || panel.ocrToken != token) return true;
+    waitingOCR = nil;
+    [panel orderOut:nil];
+    [panel close];
+    return !panel.waitCancelled;
+}
+
+void SRChooseRegion(NSScreen *screen, NSArray<NSValue *> *windows, uint64_t ocrToken,
+                    void (^completion)(CGRect)) {
     NSCAssert(NSThread.isMainThread, @"Region selection requires the main thread");
-    if (!screen || NSIsEmptyRect(screen.frame) || activePanel) {
+    if (!screen || NSIsEmptyRect(screen.frame) || activePanel || waitingOCR) {
         completion(CGRectNull);
         return;
     }
     SRSelectionPanel *panel = [[SRSelectionPanel alloc] initWithFrame:screen.frame];
+    panel.ocrToken = ocrToken;
     if (panel) [panel beginWithWindows:windows completion:completion];
     else completion(CGRectNull);
 }

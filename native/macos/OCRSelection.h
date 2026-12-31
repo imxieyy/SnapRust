@@ -8,8 +8,11 @@
 // corner. The result uses the same coordinates.
 // The panel owns the completion until it closes. Cancellation and overlapping
 // requests complete once with CGRectNull.
-void SRChooseRegion(NSScreen *screen, NSArray<NSValue *> *windows,
+// For standalone OCR the main thread keeps the picker key through the wait.
+// A matching reply must dismiss it before showing results or an error.
+void SRChooseRegion(NSScreen *screen, NSArray<NSValue *> *windows, uint64_t ocrToken,
                     void (^completion)(CGRect region));
+bool sr_finish_ocr_wait(uint64_t token);
 void SRCancelSelection(void);
 
 // On-device diagnostics only. Confirm an already visible panel without input

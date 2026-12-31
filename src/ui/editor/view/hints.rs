@@ -126,14 +126,16 @@ impl Editor {
                 vec![
                     Hint::new("拖动", "选字"),
                     Hint::new(primary_label!("C"), copy),
-                    Hint::new(primary_label!("A"), "全选"),
+                    Hint::new(primary_label!("A"), "识别全部"),
                 ],
                 "返回",
             )
+        } else if self.more {
+            (vec![], "收起更多")
         } else if self.mark_drag.is_some() {
             (vec![Hint::new("松开", "确认调整")], "取消调整")
         } else if self.drag.is_some() || self.draft.is_some() {
-            (vec![Hint::new("松开", "确认")], "退出截图")
+            (vec![Hint::new("松开", "确认")], "取消本次操作")
         } else if self.crop.is_none() {
             (
                 vec![

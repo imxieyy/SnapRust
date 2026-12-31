@@ -66,6 +66,7 @@ unsafe extern "C" {
         crop: *const u32,
     );
     pub(super) fn sr_select_ocr(token: u64) -> u32;
+    pub(super) fn sr_finish_ocr_wait(token: u64) -> bool;
     pub(super) fn sr_show_ocr(token: u64, display: u32, text: *const c_char);
     pub(super) fn sr_measure_select_ocr(full: bool) -> bool;
     pub(super) fn sr_draw_capture_bgra(
@@ -131,6 +132,9 @@ unsafe extern "C" {
         initial: *const c_char,
     );
     pub(super) fn sr_commit_inline_text(view: *mut c_void, token: u64);
+    pub(super) fn sr_style_inline_text(view: *mut c_void, token: u64, size: f64, rgb: u32);
+    pub(super) fn sr_inline_history(view: *mut c_void, token: u64, redo: bool, apply: bool)
+    -> bool;
     #[cfg(feature = "visual-test")]
     pub(super) fn sr_type_sample(view: *mut c_void);
     #[cfg(feature = "visual-test")]

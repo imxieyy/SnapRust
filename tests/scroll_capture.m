@@ -6,18 +6,34 @@
 
 static NSMutableSet<NSWindow *> *shown;
 static __weak NSWindow *testKeyWindow;
+static NSInteger hoveredWindow;
+static const NSInteger documentWindow = 101;
 static unsigned callbacks;
 static uint64_t lastToken;
-static bool lastFinish;
+static bool lastFinish, interrupted;
+
+void sr_scroll_interrupted(uint64_t session) {
+    sr_scroll_action(session, false);
+    interrupted = true;
+}
 
 void sr_scroll_action(uint64_t session, bool finish) {
     assert(NSThread.isMainThread);
     ++callbacks;
     lastToken = session;
     lastFinish = finish;
+    interrupted = false;
 }
 
 @implementation SRScrollPanel (Hidden)
++ (NSInteger)windowNumberAtPoint:(NSPoint)point belowWindowWithWindowNumber:(NSInteger)windowNumber {
+    (void)point;
+    if (!windowNumber) return hoveredWindow;
+    // The editor must still be on screen when identifying its document.
+    assert(testKeyWindow && testKeyWindow.visible && windowNumber == testKeyWindow.windowNumber);
+    return documentWindow;
+}
+- (BOOL)isOnActiveSpace { return YES; }
 - (BOOL)isVisible { return [shown containsObject:self]; }
 - (BOOL)isKeyWindow { return testKeyWindow == self; }
 - (void)orderFrontRegardless { [shown addObject:self]; }
@@ -134,36 +150,43 @@ static void actions(void) {
     assert(activeBar == bar && confirm.enabled && [height.stringValue isEqual:@"高度 1350 px"]);
     sr_scroll_update(1, 1500, SRScrollAppended);
     assert([height.stringValue isEqual:@"高度 1500 px"]);
-    // AppKit may move keyboard focus to the page. Height updates must not
-    // take it back, and a stale event in the toolbar cannot cancel capture.
+    // A status change alone must not take focus from a different window.
     testKeyWindow = nil;
     sr_scroll_update(1, 1500, SRScrollMisaligned);
     assert([hint.stringValue isEqual:@"未对齐，请回滚"] && [hint.toolTip containsString:@"向上"]);
     assert([height.stringValue isEqual:@"高度 1500 px"] && confirm.enabled && !bar.keyWindow);
     assert(hint.intrinsicContentSize.width <= NSWidth(hint.bounds));
-    sr_scroll_update(1, 16000, SRScrollLimit);
+    sr_scroll_update(1, 1500, SRScrollLimit);
     assert([hint.stringValue containsString:@"上限"] && confirm.enabled && !bar.keyWindow);
+    [bar makeKeyAndOrderFront:nil];
+    sr_scroll_update(1, 16000, SRScrollLimit);
     assert([height.stringValue isEqual:@"高度 16000 px"] && !height.hidden);
     assert([height.textColor isEqual:NSColor.whiteColor]);
     assert(height.intrinsicContentSize.width <= NSWidth(height.bounds));
     assert(NSMaxX(hint.frame) <= NSMinX(height.frame) && NSMaxX(height.frame) <= NSMinX(cancel.frame));
+    testKeyWindow = nil;
     press(bar, kVK_Escape, NO);
     assert(!callbacks);
     [bar makeKeyAndOrderFront:nil];
     press(bar, kVK_Return, YES);
     assert(!callbacks);
     press(bar, kVK_Return, NO);
-    press(bar, kVK_Escape, NO);
-    assert(callbacks == 1 && lastToken == 1 && lastFinish && !cancel.enabled && !confirm.enabled);
+    press(bar, kVK_Return, NO);
+    press(bar, kVK_Escape, YES);
+    assert(callbacks == 1 && lastToken == 1 && lastFinish && cancel.enabled && !confirm.enabled);
     sr_scroll_update(1, 16000, SRScrollFinishing);
     assert(SRScrollCanCapture(1, display, screenBounds));
     sr_scroll_update(1, 7500, SRScrollAppended);
-    assert(!cancel.enabled && [height.stringValue isEqual:@"高度 16000 px"]);
+    assert(cancel.enabled && [height.stringValue isEqual:@"高度 16000 px"]);
+    press(bar, kVK_Escape, NO);
+    press(bar, kVK_Escape, NO);
+    assert(callbacks == 2 && !lastFinish && !cancel.enabled && !confirm.enabled);
+    assert(!SRScrollCanCapture(1, display, screenBounds));
     end(1);
 
     bar = start(2);
     press(bar, kVK_Escape, NO);
-    assert(callbacks == 1 && lastToken == 2 && !lastFinish);
+    assert(callbacks == 1 && lastToken == 2 && !interrupted && !lastFinish);
     assert(!SRScrollCanCapture(2, display, screenBounds));
     end(2);
 
@@ -188,7 +211,47 @@ static void actions(void) {
     sr_scroll_update(5, 1800, SRScrollFinishing);
     press(bar, kVK_ANSI_KeypadEnter, NO);
     assert(!callbacks);
+    press(bar, kVK_Escape, NO);
+    assert(callbacks == 1 && !lastFinish);
     end(5);
+}
+
+static void focusHandoff(void) {
+    SRScrollBar *bar = start(16);
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    testKeyWindow = nil;
+    [center postNotificationName:NSWindowDidResignKeyNotification object:bar];
+    drain();
+    assert(bar.keyWindow);
+    testKeyWindow = nil;
+    [center postNotificationName:NSWindowDidResignKeyNotification object:bar];
+    drain();
+    assert(!bar.keyWindow); // A later application switch stays in effect.
+    hoveredWindow = documentWindow;
+    [center postNotificationName:NSWindowDidResignKeyNotification object:bar];
+    drain();
+    assert(bar.keyWindow); // End of the page: no further height updates.
+    hoveredWindow = 0;
+    sr_scroll_update(16, 16000, SRScrollLimit);
+    press(bar, kVK_Escape, NO);
+    assert(callbacks == 1 && lastToken == 16 && !lastFinish);
+    end(16);
+
+    bar = start(17);
+    testKeyWindow = nil;
+    [center postNotificationName:NSWindowDidResignKeyNotification object:bar];
+    end(17); // Deferred focus must not revive a completed session.
+    assert(!bar.visible && !bar.keyWindow);
+
+    bar = start(18);
+    testKeyWindow = nil;
+    hoveredWindow = documentWindow;
+    sr_scroll_update(18, 1500, SRScrollAppended);
+    assert(bar.keyWindow);
+    hoveredWindow = 0;
+    press(bar, kVK_Escape, NO);
+    assert(callbacks == 1 && lastToken == 18 && !lastFinish);
+    end(18);
 }
 
 static void captureGuards(void) {
@@ -207,7 +270,7 @@ static void captureGuards(void) {
     press(bar, kVK_Return, NO);
     assert(callbacks == 1 && lastFinish && SRScrollCanCapture(11, display, screenBounds));
     [center postNotificationName:NSApplicationDidChangeScreenParametersNotification object:NSApp];
-    assert(callbacks == 2 && !lastFinish && lastToken == 11);
+    assert(callbacks == 2 && !lastFinish && interrupted && lastToken == 11);
     // Revoke the read immediately; restoring focus inside the display-change
     // callback can reenter a GPUI update that still borrows this editor.
     assert(!SRScrollCanCapture(11, display, screenBounds) && !source.visible);
@@ -242,14 +305,14 @@ static void interruptions(void) {
     start(6);
     [center postNotificationName:NSApplicationDidChangeScreenParametersNotification object:NSApp];
     end(6);
-    assert(callbacks == 1 && lastToken == 6 && !lastFinish);
+    assert(callbacks == 1 && lastToken == 6 && interrupted && !lastFinish);
 
     start(7);
     [center postNotificationName:NSWindowWillCloseNotification object:source];
     sr_scroll_end(7);
     drain();
     assert(!activeBar && !shown.count && !source.visible);
-    assert(callbacks == 1 && lastToken == 7 && !lastFinish);
+    assert(callbacks == 1 && lastToken == 7 && !interrupted && !lastFinish);
 
     // A source closing while restoration is queued must stay closed.
     [source makeKeyAndOrderFront:nil];
@@ -291,6 +354,7 @@ int main(void) {
         assert(!sr_scroll_begin(view, 1, 0, region));
         assert(!sr_scroll_begin(view, 1, display, NULL));
         actions();
+        focusHandoff();
         captureGuards();
         interruptions();
         puts("PASS: hidden scroll controls, passthrough edges, height, actions, stale tokens and cleanup");

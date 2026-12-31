@@ -1,4 +1,5 @@
 #import "SnapRust.h"
+#import "CaptureFocus.h"
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
@@ -25,6 +26,7 @@ static void presentWindow(NSWindow *window, NSView *content, NSRect frame) {
     [window setFrame:frame display:YES];
     [window makeFirstResponder:content];
     [window makeKeyAndOrderFront:nil];
+    SRProtectCaptureFocus(window);
 }
 
 // The GPUI layer keeps receiving input and rendering the interactive UI.
@@ -90,11 +92,14 @@ void sr_overlay(void *view, uint32_t displayID, uint64_t token, bool notify) {
     // Style and frame changes can reenter GPUI through the resize delegate.
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!window || content.window != window) return;
-        NSScreen *screen = screenForDisplay(displayID);
+        // A recovered editor has no live source. Resolve its new host now
+        // and wait for the next display notification if none is available.
+        NSScreen *screen = displayID ? screenForDisplay(displayID) : NSScreen.screens.firstObject;
         if (!screen) {
-            sr_lost_screen(token);
+            if (displayID) sr_lost_screen(token);
             return;
         }
+        if (!displayID && window.visible && NSEqualRects(window.frame, screen.frame)) return;
         window.hidesOnDeactivate = NO;
         window.hasShadow = NO;
         window.animationBehavior = NSWindowAnimationBehaviorNone;
@@ -102,7 +107,11 @@ void sr_overlay(void *view, uint32_t displayID, uint64_t token, bool notify) {
         window.acceptsMouseMovedEvents = YES;
         window.level = NSPopUpMenuWindowLevel;
         window.movable = NO;
-        presentWindow(window, content, screen.frame);
+        if (window.attachedSheet) {
+            [window setFrame:screen.frame display:YES];
+        } else {
+            presentWindow(window, content, screen.frame);
+        }
         // The operation may open a sheet, close the editor for a pin or
         // temporarily hide it for scrolling. Only enqueue it after ordering.
         if (notify) {

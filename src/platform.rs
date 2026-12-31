@@ -59,10 +59,10 @@ pub(crate) fn finish_export(result: crate::output::Export, _: &Window) -> bool {
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{
     Surface, active_shortcut, capture_shortcut, choose_ocr_region, close_measurement_pin,
-    draw_sample, launcher_tips, measure_cancel_sheet, measure_close_result, measure_pin_visible,
-    measure_result_visible, measure_select_ocr, measure_start, measure_visible, more_tools,
-    overlay, pin_frame, report_memory, retry_capture, session, show_launcher, show_ocr,
-    show_settings, toggle_pins, uninstall,
+    draw_sample, finish_ocr_wait, launcher_tips, measure_cancel_sheet, measure_close_result,
+    measure_pin_visible, measure_result_visible, measure_select_ocr, measure_start,
+    measure_visible, more_tools, overlay, pin_frame, report_memory, retry_capture, session,
+    show_launcher, show_ocr, show_settings, toggle_pins, uninstall,
 };
 #[cfg(all(target_os = "macos", feature = "visual-test"))]
 pub(crate) use macos::{render_shortcuts, type_sample};
@@ -108,6 +108,9 @@ pub(crate) struct TextInput {
     // backend copies it before scheduling its native field for this session.
     pub begin: fn(&Window, SessionId, [f64; 4], f64, u32, &str),
     pub commit: fn(&Window, SessionId),
+    pub style: fn(&Window, SessionId, f64, u32),
+    // Query or apply a draft-only undo/redo. Never fall back to image history.
+    pub history: fn(&Window, SessionId, bool, bool) -> bool,
     pub bounds: fn(Rect, [f32; 2], f32, &str) -> Rect,
     pub draw: fn(&mut RgbaImage, [f32; 2], f32, [u8; 3], &str),
 }

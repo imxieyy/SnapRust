@@ -1,4 +1,5 @@
 #import "SnapRust.h"
+#import "CaptureFocus.h"
 #import <AppKit/AppKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
@@ -32,7 +33,7 @@ void sr_message(const char *message) {
         alert.messageText = @"SnapRust";
         alert.informativeText = info;
         alert.alertStyle = NSAlertStyleInformational;
-        [alert addButtonWithTitle:@"知道了"];
+        [alert addButtonWithTitle:@"知道了"].keyEquivalent = @"\x1b";
         [alert runModal];
     });
 }
@@ -241,6 +242,7 @@ static SROCRPanel *activeOCR;
     if (parent.visible) {
         [parent makeKeyWindow];
         [parent makeFirstResponder:_editor];
+        SRProtectCaptureFocus(parent);
     }
     sr_dialog_done(_token, SRDialogOCR, selected.UTF8String);
     if (activeOCR == self) activeOCR = nil;
@@ -271,6 +273,7 @@ static void presentOCR(NSView *editor, NSScreen *screen, uint64_t token, NSStrin
     }
     [panel makeFirstResponder:panel.field];
     [panel makeKeyAndOrderFront:nil];
+    SRProtectCaptureFocus(panel);
 }
 
 void sr_show_ocr(uint64_t token, uint32_t display, const char *text) {

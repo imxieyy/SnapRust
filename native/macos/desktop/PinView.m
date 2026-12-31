@@ -18,6 +18,28 @@ static NSRect SRImageRect(NSRect frame) {
     return NSOffsetRect(frame, -NSMinX(panel), -NSMinY(panel));
 }
 
+// Keep a draggable corner reachable. Prefer the smallest correction across
+// all displays, including screens to the left of or below the primary screen.
+static NSRect SRReachableFrame(NSRect frame) {
+    NSRect best = frame;
+    CGFloat distance = CGFLOAT_MAX;
+    for (NSScreen *screen in NSScreen.screens) {
+        NSRect area = screen.visibleFrame;
+        if (NSIsEmptyRect(area)) continue;
+        CGFloat w = MIN(48, MIN(NSWidth(frame), NSWidth(area)));
+        CGFloat h = MIN(48, MIN(NSHeight(frame), NSHeight(area)));
+        CGFloat x = MIN(NSMaxX(area) - w, MAX(NSMinX(area) + w - NSWidth(frame), NSMinX(frame)));
+        CGFloat y = MIN(NSMaxY(area) - h, MAX(NSMinY(area) + h - NSHeight(frame), NSMinY(frame)));
+        CGFloat delta = hypot(x - NSMinX(frame), y - NSMinY(frame));
+        if (delta == 0) return frame;
+        if (delta < distance) {
+            distance = delta;
+            best.origin = NSMakePoint(x, y);
+        }
+    }
+    return best;
+}
+
 // A pending focus handoff must not take Esc from an editor, OCR sheet or
 // native save panel on another display.
 static BOOL SRPinFocusBlocked(void) {
@@ -102,7 +124,7 @@ NSVisualEffectView *SRPinHUD(NSRect bounds) {
     _tools = SRPinHUD(NSMakeRect(0, 0, 90, 32));
     _tools.hidden = YES;
     [self addSubview:_tools];
-    [self addTool:@"doc.on.doc" label:@"复制原图" action:@selector(copyPin:)];
+    [self addTool:@"doc.on.doc" label:@"复制原图 (⌘C)" action:@selector(copyPin:)];
     [self addTool:@"ellipsis.circle" label:@"更多操作" action:@selector(showMenu:)];
     [self addTool:@"xmark" label:@"关闭贴图 (Esc)" action:@selector(closePin:)];
 }
@@ -139,7 +161,32 @@ NSVisualEffectView *SRPinHUD(NSRect bounds) {
 
 // AppKit delivers keys only to this view while its nonactivating panel has
 // focus. No global Escape registration, event monitor or input permission.
+- (BOOL)handlePinShortcut:(NSEvent *)event {
+    NSEventModifierFlags modifiers = NSEventModifierFlagCommand | NSEventModifierFlagControl |
+        NSEventModifierFlagOption | NSEventModifierFlagShift;
+    NSWindow *panel = self.window;
+    if ((event.modifierFlags & modifiers) != NSEventModifierFlagCommand ||
+        !panel.visible || !panel.keyWindow || panel.firstResponder != self ||
+        !panel.canBecomeKeyWindow) return NO;
+    NSString *key = event.charactersIgnoringModifiers.lowercaseString;
+    if ([key isEqualToString:@"c"]) {
+        if (!event.isARepeat) [self copyPin:nil];
+    } else if ([key isEqualToString:@"s"]) {
+        if (!event.isARepeat) [self savePin:nil];
+    } else if ([key isEqualToString:@"0"]) {
+        if (!event.isARepeat) [self resetPin:nil];
+    } else {
+        return NO;
+    }
+    return YES;
+}
+
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    return [self handlePinShortcut:event] || [super performKeyEquivalent:event];
+}
+
 - (void)keyDown:(NSEvent *)event {
+    if ([self handlePinShortcut:event]) return;
     if (event.keyCode != kVK_Escape) {
         [super keyDown:event];
         return;
@@ -157,10 +204,12 @@ NSVisualEffectView *SRPinHUD(NSRect bounds) {
     self.needsLayout = YES;
 }
 
-- (void)mouseExited:(NSEvent *)event {
+- (void)hideTools {
     _hovering = NO;
     _tools.hidden = YES;
 }
+
+- (void)mouseExited:(NSEvent *)event { [self hideTools]; }
 
 - (void)mouseDown:(NSEvent *)event {
     [_controller focusPin:self.window];
@@ -171,8 +220,10 @@ NSVisualEffectView *SRPinHUD(NSRect bounds) {
 
 - (void)mouseDragged:(NSEvent *)event {
     NSPoint cursor = [self.window convertPointToScreen:event.locationInWindow];
-    [self.window setFrameOrigin:NSMakePoint(_dragOrigin.x + cursor.x - _dragStart.x,
-                                           _dragOrigin.y + cursor.y - _dragStart.y)];
+    NSRect frame = self.window.frame;
+    frame.origin = NSMakePoint(_dragOrigin.x + cursor.x - _dragStart.x,
+                               _dragOrigin.y + cursor.y - _dragStart.y);
+    [self.window setFrameOrigin:SRReachableFrame(frame).origin];
 }
 
 - (CGFloat)scale { return NSWidth(_imageRect) / _original.width; }
@@ -205,6 +256,7 @@ NSVisualEffectView *SRPinHUD(NSRect bounds) {
         frame.origin.x = round(frame.origin.x * backing) / backing;
         frame.origin.y = round(frame.origin.y * backing) / backing;
     }
+    frame = SRReachableFrame(frame);
     _imageRect = SRImageRect(frame);
     self.needsDisplay = YES;
     [self.window setFrame:NSIntegralRect(frame) display:YES];
@@ -254,8 +306,8 @@ NSVisualEffectView *SRPinHUD(NSRect bounds) {
     NSString *info = [NSString stringWithFormat:@"%zu × %zu 像素  ·  %.0f%%",
                       CGImageGetWidth(_image), CGImageGetHeight(_image), self.scale * 100];
     [menu addItem:[NSMenuItem sectionHeaderWithTitle:info]];
-    SRAddMenuItem(menu, @"复制图片", @"doc.on.doc", self, @selector(copyPin:));
-    SRAddMenuItem(menu, @"另存为 PNG…", @"square.and.arrow.down", self, @selector(savePin:));
+    SRAddMenuItem(menu, @"复制图片", @"doc.on.doc", self, @selector(copyPin:)).keyEquivalent = @"c";
+    SRAddMenuItem(menu, @"另存为 PNG…", @"square.and.arrow.down", self, @selector(savePin:)).keyEquivalent = @"s";
     [menu addItem:NSMenuItem.separatorItem];
     NSMenu *sizes = [NSMenu new];
     for (NSNumber *value in @[@25, @50, @75, @100, @125, @150, @200, @300]) {
@@ -275,9 +327,24 @@ NSVisualEffectView *SRPinHUD(NSRect bounds) {
         item.state = item.tag == lround(self.window.alphaValue * 100) ? NSControlStateValueOn : NSControlStateValueOff;
     }
     SRAddMenuItem(menu, @"不透明度", @"circle.lefthalf.filled", nil, NULL).submenu = alpha;
-    SRAddMenuItem(menu, @"还原大小和透明度", @"arrow.counterclockwise", self, @selector(resetPin:));
+    SRAddMenuItem(menu, @"还原大小和透明度", @"arrow.counterclockwise", self, @selector(resetPin:)).keyEquivalent = @"0";
     [menu addItem:NSMenuItem.separatorItem];
     SRAddMenuItem(menu, @"关闭贴图", @"xmark", self, @selector(closePin:));
     return menu;
 }
 @end
+
+NSSet<NSNumber *> *SRVisiblePinWindowIDs(void) {
+    NSCAssert(NSThread.isMainThread, @"Pin windows belong to the main thread");
+    NSMutableSet<NSNumber *> *ids = [NSMutableSet set];
+    for (NSWindow *window in NSApp.windows) {
+        // Toasts share SRReferencePanel with pins. Only SRPinView is artwork.
+        if (!window.visible || window.miniaturized || window.alphaValue <= 0 ||
+            ![window.contentView isKindOfClass:SRPinView.class]) continue;
+        SRPinView *pin = (SRPinView *)window.contentView;
+        if (pin.hidden || window.windowNumber <= 0) continue;
+        [pin hideTools];
+        [ids addObject:@(window.windowNumber)];
+    }
+    return [ids copy];
+}

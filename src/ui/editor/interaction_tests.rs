@@ -151,7 +151,9 @@ fn selection_handle_takes_priority_over_the_covered_corner() {
     draw(&mut cx, at(1., 1.), at(15., 10.));
     window
         .update(&mut cx, |view, _, _| {
-            assert_eq!(view.crop, Some([30, 20, 1570, 780]));
+            // Started one point inside the handle. Only the 14 × 9 point
+            // displacement at 2x should change the source rectangle.
+            assert_eq!(view.crop, Some([28, 18, 1572, 782]));
             assert_eq!(view.annotations.marks()[0].points[0], [0., 0.]);
             assert_eq!(
                 view.flattened(view.crop.unwrap())[(0, 0)].0,

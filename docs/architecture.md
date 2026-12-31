@@ -24,13 +24,17 @@ SnapRust 在同一个 Cargo 工作区维护两个包。[snaprust-core](../crates
 1. [macOS 入口](../src/platform/macos/mod.rs) 区分菜单栏、界面、独立识别进程和诊断模式。[菜单栏进程](../src/platform/macos/session/resident.rs) 独占状态栏、全局快捷键和设置。[界面进程](../src/app/desktop.rs) 处理浮动工具栏、编辑器和贴图。只有「打开 SnapRust」命令会主动显示[浮动工具栏](../src/ui/home/launcher.rs)。
 2. 按 Control + 1 时，[原生快捷键](../native/macos/desktop/Shortcuts.m) 通过 [Desktop.m](../native/macos/Desktop.m) 调用 `sr_command`，Rust 将它转换为 `Command::Capture(StartMode::Select)`。点击浮动条的取景框也发送同一个命令。状态栏的「全屏截图」复用 `StartMode::Full`，直接截取鼠标所在的显示器并全选画面。其后的两个识别入口复用 OCR 和二维码命令，菜单显示当前生效的快捷键。
 3. 没有界面进程时，菜单栏进程直接显示透明框选层。用户仍在框选时，约 80 ms 后开始准备界面进程。按 Esc 取消时会停止准备或释放新进程。只有确认有效区域并检查权限后才发送显示器编号和两个逻辑矩形。界面进程复查显示器和已有授权后截取该区域。当界面进程已经存在时，`SnapRust::handle_command` 在已有编辑器时优先激活它。[StartMode::capture_request](../crates/snaprust-core/src/actions.rs) 供两端共用。只有整屏截图和取色使用 `FullDisplay`，其余入口先实时框选。macOS 独立 OCR 使用专用框选回调。自由框选和独立 OCR 共用[透明选区层](../native/macos/OCRSelection.m)。面板显示前读取指针位置，用两个灰色图层分别绘制横线和竖线。框选视图内的系统光标透明，避免在交点重复绘制。同一窗口内移动时只需移动十字线视图，确认前不申请权限、不读取屏幕像素。取消时清空待处理请求。独立 OCR 的 `StandaloneOcr` 还会跟踪结果面板，直到关闭或失败。
-4. [Capture.m](../native/macos/Capture.m) 把确认的矩形换算为 ScreenCaptureKit 的 `sourceRect`，只截取对应像素，排除自己的窗口。[sr_captured](../src/platform/macos/callbacks.rs) 记录底图左上角和整个显示器的像素尺寸，优先创建共享底图。即使权限被拒绝，`finish_capture` 也会清空请求。
+4. [Capture.m](../native/macos/Capture.m) 把确认的矩形换算为 ScreenCaptureKit 的 `sourceRect`，只截取对应像素，保留可见贴图并排除其余自身窗口。[sr_captured](../src/platform/macos/callbacks.rs) 记录底图左上角和整个显示器的像素尺寸，优先创建共享底图。即使权限被拒绝，`finish_capture` 也会清空请求。
 5. `finish_capture` 把图像、窗口参数、会话编号和启动模式交给 [open_editor](../src/app.rs)，再由原生层把窗口放到目标显示器。`StartMode::editor_launch` 把已确认区域交给编辑器，保留原点。直接贴图、复制、保存、文字、扫码和长截图等操作等到 AppKit 在目标显示器上显示窗口，再由 `Presented` 回调触发一次。旧会话和重复回调不会启动动作。取消保存或输出失败后保留普通编辑状态。只有在 [pointer.rs](../src/ui/editor/pointer.rs) 确认的新范围超出已有像素时才进入 `Recapturing`。回调匹配会话、屏幕、尺寸和选区后更新底图，失败时恢复上次有效选区。
 6. 点击图钉或按 P，`Action::Pin` 调用 [pin_selection](../src/ui/editor/effects.rs)。`selection_or_target` 优先返回已确定的选区，否则取指针下的窗口，找不到窗口时使用已捕获图像的边界。贴图位置和[像素合成](../crates/snaprust-core/src/paint.rs) 共用这一次选区计算。[PinController.m](../native/macos/desktop/PinController.m) 创建贴图成功后，编辑器才关闭。
 
 ### 菜单栏与界面进程
 
-[会话管道](../src/platform/macos/session/pipe.rs) 只传命令、矩形、快捷键快照、贴图状态和回执。界面进程启动前校验父进程的可执行文件路径和两根匿名管道。帧长上限为 4096 字节。菜单栏进程只在主线程读取快捷键状态，按序发送到界面进程。选区和重抓时同时排除这两个进程的窗口。贴图和来源窗口留在同一界面进程，焦点交接不跨进程。
+[会话管道](../src/platform/macos/session/pipe.rs) 只传命令、矩形、快捷键快照、贴图状态和回执。界面进程启动前校验父进程的可执行文件路径和两根匿名管道。帧长上限为 4096 字节。菜单栏进程只在主线程读取快捷键状态，按序发送到界面进程。贴图和来源窗口留在同一界面进程，焦点交接不跨进程。
+
+[显示器变化处理](../src/ui/editor/display.rs) 保留当前窗口，把冻结区域转换为本地图像。选区、待确认文字、标注及两个历史栈一起转到冻结图的局部坐标。原显示器编号清零，GPUI 通过等比视口绘图，AppKit 负责在主屏重新定位。迟到的重抓回调不会替换图像。长截图单独区分显示器中断与主动取消，前者停止取帧并交付已经拼好的行。
+
+再次框选时，主线程收起贴图的悬停按钮，按 `SRPinView` 收集可见窗口编号。取图前重新获取编号快照，供后台设置 ScreenCaptureKit 过滤器。若系统列出了界面进程，就排除该进程并将贴图列为例外。若系统未列出该进程，就逐个排除非贴图窗口。菜单栏进程的窗口始终排除。
 
 所有 GPUI 窗口已关闭且没有捕获请求、导出任务或贴图时，界面进程设置一次性 4 秒定时器。旧定时器不能关闭新会话。菜单栏进程只接受当前进程对应的空闲通知，且已处理的消息数必须等于已发送的消息数。回收时关闭输入管道，后台线程等子进程退出，不轮询空闲状态。
 
@@ -42,7 +46,7 @@ GPUI 的 `remove_window` 会安排稍后关闭原生窗口。如果在 Pin 的�
 
 截图面板可以接收按键，但部分中文输入法需要宿主应用处于前台。选中 T 时，[AnnotationFocus.m](../native/macos/AnnotationFocus.m) 记住原应用并提前激活 SnapRust，点选输入位置时再检查一次。普通关闭会把焦点交还原应用。若直接贴图，恢复焦点的时机推迟到贴图关闭，以免打断贴图接收 Esc。用户已切换应用时不抢回焦点。
 
-[PinView.m](../native/macos/desktop/PinView.m) 只响应本窗口的 Esc。隐藏、关闭、切换贴图时取消过期的焦点请求，不注册全局 Esc。贴图原图由面板独立持有。
+[PinView.m](../native/macos/desktop/PinView.m) 仅在当前贴图聚焦时处理 Esc、⌘C、⌘S 和 ⌘0。隐藏、关闭、切换贴图时取消过期的焦点请求，不注册全局 Esc。贴图原图由面板独立持有。控制器按由后到前的顺序恢复贴图。有可见贴图时，显隐操作只隐藏。贴图另存时先记录目标文件身份，编码后在同目录暂存，新增文件用排他重命名，已确认替换的文件在提交前再次核对身份和变更时间。
 
 ## Windows 上的一次截图
 
@@ -81,7 +85,7 @@ GPUI 的 `remove_window` 会安排稍后关闭原生窗口。如果在 Pin 的�
 1. `platform::SERVICES.supports(action)` 检查当前后端是否提供对应服务。工具栏和键盘共用该判断。
 2. `handle_reader_action` 先处理 OCR 选字。复制只取选中的文字，Esc 或再次点击 OCR 会退出选字。切换到其他工具时，先退出选字再继续执行。
 3. `prepare_edit` 检查编辑器能否执行新动作。输入文字时，先让原生输入框提交草稿，等 `finish_text` 回调后再执行原动作。关闭操作跳过这一步。
-4. `action` 执行工具切换、撤销、贴图、保存或识别。首次框选的动作由 `StartMode::take_selection` 取出，取消保存或识别失败后不会再次自动触发。
+4. `action` 执行工具切换、撤销、贴图、保存或识别。输入文字时先将撤销和重做交给原生输入框，颜色和字号同时更新文字草稿与原生输入框。取色和放大镜优先读取已合成的预览像素，未覆盖处读取冻结底图。首次框选的动作由 `StartMode::take_selection` 取出，取消保存或识别失败后不会再次自动触发。
 
 ### 按键与图标
 
@@ -97,12 +101,16 @@ macOS 的[快捷键设置](../native/macos/desktop/ShortcutSettings.m) 只在录
 
 设置和右键操作共用[排序逻辑](../src/ui/toolbar.rs)。[顺序文件](../src/ui/toolbar/preferences.rs) 只保存图标标识，读取时忽略已移除或重复的标识，补齐新按钮。两端工具栏和 Windows 快捷键配置共用[本地文件读写](../src/platform/preferences.rs)，限制文件大小并在完整写入后替换。窄屏排序时展示完整顺序，退出后为直接入口留出首行位置。macOS 浮动工具栏的提示区域随按钮一起重排。
 
+macOS 的[焦点交接](../native/macos/CaptureFocus.h)只观察当前窗口在切换后的首次失焦。前台应用已变化、其他控件窗口持有焦点或用户正在按鼠标时不抢焦点。长截图期间，页面接收鼠标滚动，控制条在新的拼接高度确认后核对指针下的目标窗口。Esc 只由当前窗口处理。独立 OCR 复用框选窗口显示等待提示，处理结果前检查是否已取消。
+
+编辑器窗口和原生对话框共用会话编号。识别、重抓或剪贴板编码被取消时，编辑器更新后台任务编号，拒绝旧任务的结果。后台编码可自然结束，取消后的图片不会发布到剪贴板。已确认的文件保存保持原有原子写入流程。
+
 ## 手动滚动长截图
 
 1. 两端用 `Action::Scroll` 从已确认的桌面选区启动。macOS 浮动条和全局键还可用 `StartMode::Scroll` 先框选，编辑器可见后再启动。已有标注时要求先撤销，避免固定页脚移动后遮盖位置错误。
 2. [编辑器任务](../src/ui/editor/scroll.rs) 保留原图，取当前选区作为首帧。原生控制条暂时接管交互，页面由用户滚动。[Session](../src/platform/scroll.rs) 为每次操作分配独立编号与消息通道，一次只等待一帧。任务释放时撤销通道并清理控制条，迟到的帧不能进入下次截图。
 3. macOS 的 [ScrollCapture.m](../native/macos/ScrollCapture.m) 隐藏编辑器，显示可穿透鼠标的边框和独立工具条。[Capture.m](../native/macos/Capture.m) 用 `ScrollRegion` 复查会话和显示器，通过 ScreenCaptureKit 读取已确认的像素矩形。在 macOS 上，选区高不超过 1024 像素且面积不超过 2,097,152 像素时，[ScrollFrames.m](../native/macos/ScrollFrames.m) 用 `SCStream` 接收同一个选区的画面，每秒至多 30 帧。每次请求只回复一帧或一次空闲通知。拼接期间只暂存最新一帧，结束、取消和达到上限时停止采样。较大区域和连续采样失败时使用单帧截取。边缘位于非整数逻辑点的选区使用像素缓冲区取单帧，保证首尾帧与滚动帧坐标一致。Windows 的 [控制条](../src/platform/windows/scroll.rs) 隐藏编辑器并检查捕获排除状态，[工作线程](../src/platform/windows/scroll/region.rs) 等待桌面合成后用 GDI 读取同一区域。
-4. [Stitcher](../crates/snaprust-core/src/scroll.rs) 每行抽样至多 128 列，跳过两侧窄边。精确和分桶后的颜色分别参与位移投票，再用原始采样值复核重叠，允许文字边缘有少量色差。静止行不参与移动区域的一致性检查。只接受唯一、向下且有足够细节的位移。当短选区的空白行导致特征分布过窄时，额外检查重叠区域的所有原始像素和页面静止内容，防止把悬浮条的移动拼成整页滚动。沿匹配行保留旧图上段并拼入新图下段，使固定页脚只保留在末尾。颜色分桶不改变成图像素。
+4. [Stitcher](../crates/snaprust-core/src/scroll.rs) 每行抽样至多 128 列，跳过两侧窄边。精确和分桶后的颜色分别参与位移投票，再用原始采样值复核重叠，允许文字边缘有少量色差。静止行不参与移动区域的一致性检查。只接受唯一、向下且有足够细节的位移。表格边缘偶然重合的短条带如果没有唯一匹配行，仅用于检查整页是否周期性重复，避免误判反向滚动。短选区内的唯一匹配行过于集中时，只有重叠区域逐像素一致、没有静止的独特内容，并且匹配行跨度足够或画面大范围移动，才允许拼接。沿匹配行保留旧图上段并拼入新图下段，使固定页脚只保留在末尾。颜色分桶不改变成图像素。
 5. `Added` 返回新增行数。`Unchanged` 和 `NoMatch` 保留上次成功结果，允许回滚重试。`Limit` 停止追加。初始区域至少 64 × 96 像素，成图单边不超过 16,000 像素，RGBA 数据最多 64 MiB。这个上限只计算成图像素，采样帧、原图和显存另计。
 6. 取消恢复原图。未达上限时，点击完成会再取一帧。约 60 秒无新增内容会自动结束。拼接成功后清除旧标注栈、窗口矩形和 OCR 缓存，以长图左上角为原点全选结果。[Review](../src/ui/editor/view.rs) 控制等比全览和可滚动的细节视图。空格和长截图按钮都能切换预览。裁剪、标注及导出始终使用原图坐标。
 

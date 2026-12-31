@@ -3,6 +3,7 @@
 #import "OCRSelection.h"
 #import "ScrollFrames.h"
 #import "Vision.h"
+#import "desktop/PinView.h"
 #import <AppKit/AppKit.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include <unistd.h>
@@ -24,6 +25,10 @@ void sr_capture_parent(int32_t pid) {
 static bool ownsWindow(pid_t owner) {
     // Stop excluding the old PID if the menu process exits and it gets reused.
     return owner == getpid() || (owner > 1 && owner == captureParent && owner == getppid());
+}
+
+static bool visiblePin(pid_t owner, CGWindowID windowID, NSSet<NSNumber *> *pinIDs) {
+    return owner == getpid() && windowID && [pinIDs containsObject:@(windowID)];
 }
 
 static void captureFailed(NSString *reason) {
@@ -68,13 +73,15 @@ static CGDirectDisplayID pointerDisplay(void) {
     return kCGNullDirectDisplay;
 }
 
-static CGRect selectableWindowFrame(NSDictionary *window, CGRect screen) {
+static CGRect selectableWindowFrame(NSDictionary *window, CGRect screen, NSSet<NSNumber *> *pinIDs) {
     const CGFloat minimumSide = 2;
     NSInteger layer = [window[(__bridge NSString *)kCGWindowLayer] integerValue];
     pid_t owner = [window[(__bridge NSString *)kCGWindowOwnerPID] intValue];
     double alpha = [window[(__bridge NSString *)kCGWindowAlpha] doubleValue];
-    if (layer < 0 || layer > NSFloatingWindowLevel || ownsWindow(owner) || alpha <= 0) {
-        return CGRectNull;
+    if (layer < 0 || layer > NSFloatingWindowLevel || alpha <= 0) return CGRectNull;
+    if (ownsWindow(owner)) {
+        CGWindowID windowID = [window[(__bridge NSString *)kCGWindowNumber] unsignedIntValue];
+        if (!visiblePin(owner, windowID, pinIDs)) return CGRectNull;
     }
     CFDictionaryRef bounds = (__bridge CFDictionaryRef)window[(__bridge NSString *)kCGWindowBounds];
     CGRect frame;
@@ -85,21 +92,21 @@ static CGRect selectableWindowFrame(NSDictionary *window, CGRect screen) {
     return CGRectOffset(clipped, -screen.origin.x, -screen.origin.y);
 }
 
-static NSArray<NSValue *> *windowRects(CGRect screen) {
+static NSArray<NSValue *> *windowRects(CGRect screen, NSSet<NSNumber *> *pinIDs) {
     // Preserve the front-to-back order returned by the window server.
     CGWindowListOption options = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
     NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(options, kCGNullWindowID));
     NSMutableArray<NSValue *> *rects = [NSMutableArray array];
     for (NSDictionary *window in windows) {
-        CGRect rect = selectableWindowFrame(window, screen);
+        CGRect rect = selectableWindowFrame(window, screen, pinIDs);
         if (!CGRectIsEmpty(rect)) [rects addObject:[NSValue valueWithRect:rect]];
     }
     return rects;
 }
 
-static NSData *selectableWindows(CGRect screen) {
+static NSData *selectableWindows(CGRect screen, NSSet<NSNumber *> *pinIDs) {
     NSMutableData *rects = [NSMutableData data];
-    for (NSValue *value in windowRects(screen)) SRAppendRect(rects, value.rectValue);
+    for (NSValue *value in windowRects(screen, pinIDs)) SRAppendRect(rects, value.rectValue);
     return rects;
 }
 
@@ -110,24 +117,36 @@ static SCDisplay *findDisplay(SCShareableContent *content, CGDirectDisplayID tar
     return nil;
 }
 
-static SCContentFilter *desktopFilter(SCShareableContent *content, SCDisplay *display) {
+// An exception includes a window of an excluded app, but excludes a window
+// of an unlisted app. The latter can happen for an unbundled helper process.
+static bool needsWindowException(pid_t owner, CGWindowID windowID, bool appExcluded,
+                                 NSSet<NSNumber *> *pinIDs) {
+    if (!ownsWindow(owner)) return false;
+    bool pin = visiblePin(owner, windowID, pinIDs);
+    return appExcluded ? pin : !pin;
+}
+
+static SCContentFilter *desktopFilter(SCShareableContent *content, SCDisplay *display,
+                                      NSSet<NSNumber *> *pinIDs) {
     NSMutableArray<SCRunningApplication *> *apps = [NSMutableArray array];
+    bool sessionListed = false, parentListed = false;
     for (SCRunningApplication *app in content.applications) {
-        if (ownsWindow(app.processID)) [apps addObject:app];
+        if (!ownsWindow(app.processID)) continue;
+        if (app.processID == getpid()) sessionListed = true;
+        else parentListed = true;
+        [apps addObject:app];
     }
-    // Either unbundled process may be missing from the application list.
-    // An exception for an already excluded app would INCLUDE that window.
-    NSMutableArray<SCWindow *> *ownWindows = [NSMutableArray array];
-    if (apps.count < (captureParent ? 2 : 1)) {
-        pid_t listed = apps.firstObject.processID; // At most one listed owner.
+    NSMutableArray<SCWindow *> *exceptions = [NSMutableArray array];
+    if (pinIDs.count || !sessionListed || (captureParent && !parentListed)) {
         for (SCWindow *window in content.windows) {
             pid_t owner = window.owningApplication.processID;
-            if (owner != listed && ownsWindow(owner)) [ownWindows addObject:window];
+            bool excluded = owner == getpid() ? sessionListed : parentListed;
+            if (needsWindowException(owner, window.windowID, excluded, pinIDs)) [exceptions addObject:window];
         }
     }
-    if (!apps.count) return [[SCContentFilter alloc] initWithDisplay:display excludingWindows:ownWindows];
+    if (!apps.count) return [[SCContentFilter alloc] initWithDisplay:display excludingWindows:exceptions];
     return [[SCContentFilter alloc] initWithDisplay:display excludingApplications:apps
-                                  exceptingWindows:ownWindows];
+                                  exceptingWindows:exceptions];
 }
 
 #pragma mark - Frozen BGRA pixels
@@ -373,13 +392,14 @@ static bool needsPixelBuffer(CaptureKind kind, CGRect source) {
            !CGRectEqualToRect(source, CGRectIntegral(source));
 }
 
-static void captureDisplay(SCShareableContent *content, CaptureRequest request) {
+static void captureDisplay(SCShareableContent *content, CaptureRequest request,
+                           NSSet<NSNumber *> *pinIDs) {
     SCDisplay *display = findDisplay(content, request.displayID);
     if (!display || !matchesDisplay(request)) {
         failRequest(request, @"目标显示器已断开或布局已改变，请重新选择。");
         return;
     }
-    SCContentFilter *filter = desktopFilter(content, display);
+    SCContentFilter *filter = desktopFilter(content, display, pinIDs);
     SCStreamConfiguration *config = [SCStreamConfiguration new];
     PixelRegion pixels;
     if (!filter || !configureCapture(config, request, filter.pointPixelScale, &pixels)) {
@@ -391,7 +411,7 @@ static void captureDisplay(SCShareableContent *content, CaptureRequest request) 
         return;
     }
     NSData *windows = (request.kind == TextRecognition || request.kind == ScrollRegion)
-        ? nil : selectableWindows(request.screen);
+        ? nil : selectableWindows(request.screen, pinIDs);
     void (^complete)(CGImageRef, NSError *) = ^(CGImageRef image, NSError *error) {
         if (!image || error) {
             reportCaptureError(request, error);
@@ -431,6 +451,7 @@ static bool canCapture(CaptureRequest request, CaptureAccess access) {
 }
 
 static void requestImage(CaptureRequest request) {
+    NSSet<NSNumber *> *pinIDs = SRVisiblePinWindowIDs();
     [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
         completionHandler:^(SCShareableContent *content, NSError *error) {
         if (error || !content) {
@@ -442,12 +463,12 @@ static void requestImage(CaptureRequest request) {
             // displays. Recheck the original screen and token on the main queue.
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (SRScrollCanCapture(request.token, request.displayID, request.screen))
-                    captureDisplay(content, request);
+                    captureDisplay(content, request, pinIDs);
                 else
                     sr_scroll_frame(request.token, NULL, 0, 0);
             });
         } else {
-            captureDisplay(content, request);
+            captureDisplay(content, request, pinIDs);
         }
     }];
 }
@@ -519,7 +540,8 @@ static void chooseRegion(CaptureRequest request, SelectionHandler confirm) {
     }
     // No content request or permission prompt until the panel has closed
     // with a valid selection. Cancelling completes the pending command once.
-    SRChooseRegion(screen, windowRects(request.screen), ^(CGRect region) {
+    uint64_t waitToken = request.kind == TextRecognition ? request.token : 0;
+    SRChooseRegion(screen, windowRects(request.screen, SRVisiblePinWindowIDs()), waitToken, ^(CGRect region) {
         if (!validRegion(region, request.screen.size)) {
             if (request.kind == TextRecognition) sr_dialog_done(request.token, SRDialogOCR, NULL);
             else sr_capture_failed();

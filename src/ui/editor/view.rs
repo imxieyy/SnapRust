@@ -335,10 +335,9 @@ impl Editor {
             .size_full()
             .relative()
             .overflow_hidden()
+            .when(self.fitted_image(), |layer| layer.bg(rgb(0x1b1c20)))
             .when(self.review.is_some(), |layer| {
-                layer
-                    .bg(rgb(0x1b1c20))
-                    .on_scroll(cx.listener(Self::scroll_review))
+                layer.on_scroll(cx.listener(Self::scroll_review))
             })
             .track_focus(&self.focus)
             .cursor(self.cursor(window))
@@ -481,11 +480,8 @@ impl Editor {
                         return;
                     }
                     view.preview_failed = false;
-                    view.draft = None;
+                    view.cancel_gesture();
                     view.cancel_mark_selection();
-                    if view.drag.take().is_some() {
-                        view.crop = Some(view.last_valid_crop);
-                    }
                     view.needs_preview = true;
                     view.focus.focus(window, cx);
                     cx.notify();
@@ -525,7 +521,7 @@ impl Render for Editor {
                 view = view.child(toolbar);
                 occupied = Some(frame);
             }
-            if !self.capture.is_file() || self.reader.is_some() {
+            if cfg!(target_os = "macos") || !self.capture.is_file() || self.reader.is_some() {
                 view = view.child(self.shortcut_strip(viewport.size, occupied));
             }
         }

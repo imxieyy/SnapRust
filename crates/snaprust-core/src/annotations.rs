@@ -42,6 +42,28 @@ impl Annotations {
         &self.marks
     }
 
+    /// Change from display coordinates to the frozen image's local pixels.
+    /// Include inverse edits, even marks that are currently deleted or undone.
+    pub fn rebase(&mut self, [left, top]: [u32; 2]) {
+        if left == 0 && top == 0 {
+            return;
+        }
+        let shift = |mark: &mut Mark| {
+            for [x, y] in &mut mark.points {
+                *x -= left as f32;
+                *y -= top as f32;
+            }
+        };
+        self.marks.iter_mut().for_each(shift);
+        for change in self.undo.iter_mut().chain(&mut self.redo) {
+            match change {
+                Change::Insert(_, marks) => marks.iter_mut().for_each(shift),
+                Change::Replace(_, mark) => shift(mark),
+                Change::Remove(..) => {}
+            }
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -126,6 +148,25 @@ mod tests {
             .map(|mark| mark.points[0][0])
             .collect();
         assert_eq!(order, [1., 2., 3.]);
+    }
+
+    #[test]
+    fn changing_origin_preserves_hidden_marks_and_both_history_stacks() {
+        let mut annotations = Annotations::default();
+        annotations.commit(vec![mark(14.), mark(28.)]);
+        annotations.replace(0, mark(15.));
+        annotations.remove(1);
+        annotations.commit(vec![mark(8.)]);
+        annotations.undo();
+        annotations.rebase([10, 6]);
+        assert_eq!(annotations.marks()[0].points[0], [5., -6.]);
+        annotations.redo();
+        assert_eq!(annotations.marks()[1].points[0], [-2., -6.]);
+        annotations.undo();
+        annotations.undo();
+        annotations.undo();
+        assert_eq!(annotations.marks()[0].points[0], [4., -6.]);
+        assert_eq!(annotations.marks()[1].points[0], [18., -6.]);
     }
 
     #[test]

@@ -4,6 +4,42 @@ use super::*;
 use crate::events::EditorReply;
 
 impl Editor {
+    pub fn check_cancelled_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let original = self.crop.unwrap();
+        let escape = gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("escape").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        for (state, stale) in [
+            (EditorState::Recapturing, EditorReply::Recaptured(None)),
+            (
+                EditorState::Recognizing,
+                EditorReply::Recognition(Err("stale".into())),
+            ),
+            (
+                EditorState::Copying,
+                EditorReply::Exported(Err("stale".into())),
+            ),
+        ] {
+            let old = self.work_id;
+            self.state = state;
+            if state == EditorState::Recapturing {
+                self.crop = Some(self.full());
+            }
+            self.key_down(&escape, window, cx);
+            assert!(self.can_edit() && self.notice.is_empty());
+            assert_ne!(old, self.work_id);
+            assert_eq!(self.crop, Some(original));
+            // The old reply arrives after the user retries the same action.
+            self.state = state;
+            self.receive(old, stale, window, cx);
+            assert!(self.state == state && self.notice.is_empty());
+            self.key_down(&escape, window, cx);
+            self.check_gesture_state(1);
+        }
+    }
+
     pub fn fail_preview(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.state = EditorState::Export;
         Self::preview_error(window, cx);
@@ -26,6 +62,65 @@ impl Editor {
         let crop = self.crop.expect("selection under the shortcut strip");
         assert_eq!(crop, [69, 1080, 188, 65]);
         assert_eq!(*self.flattened(crop), self.capture.image.region(crop));
+    }
+
+    pub fn check_gesture_state(&mut self, count: usize) {
+        assert!(self.can_edit());
+        assert_eq!(self.crop, Some([384, 180, 1152, 720]));
+        assert_eq!(self.annotations.marks().len(), count);
+        if count == 0 {
+            assert!(!self.annotations.can_undo());
+            self.capture.practice = false;
+            self.capture.display = 1;
+            assert!(self.scroll_unavailable().is_none());
+            self.capture.display = 0;
+            self.capture.practice = true;
+        } else {
+            self.pointer = [680, 540];
+            assert_eq!(self.color_at_pointer(), "#141926");
+            assert_eq!(
+                self.flattened(self.crop.unwrap())[(296, 360)].0,
+                [20, 25, 38, 255]
+            );
+        }
+    }
+
+    pub fn check_empty_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        assert!(self.pending_text.is_some());
+        for action in [Action::Undo, Action::Redo] {
+            assert!(!self.history_available(window, action == Action::Redo));
+            self.action(action, window, cx);
+        }
+        assert!(self.pending_text.is_some());
+        assert_eq!(self.annotations.marks()[0].tool, Tool::Cover);
+    }
+
+    pub fn check_display_recovery(
+        &mut self,
+        crop: Rect,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let original = self.flattened(crop);
+        self.sample_cover([70, 50, 120, 50]);
+        let smaller = [crop[0] + 35, crop[1] + 25, 600, 400];
+        self.crop = Some(smaller);
+        self.finish_crop_change();
+        let expected = self.flattened(smaller);
+        // A replacement request is in flight when the old display disappears.
+        self.state = EditorState::Recapturing;
+        self.crop = Some(self.full());
+        self.detach_display(window);
+        self.receive(self.session, EditorReply::Recaptured(None), window, cx);
+        assert!(self.can_edit() && self.capture.is_file() && self.scroll_unavailable().is_some());
+        assert_eq!(self.crop, Some([35, 25, 600, 400]));
+        assert_eq!(*self.flattened(self.crop.unwrap()), *expected);
+        self.action(Action::Undo, window, cx);
+        self.action(Action::All, window, cx);
+        assert_eq!(*self.flattened(self.full()), *original);
+        self.action(Action::Redo, window, cx);
+        assert_eq!(*self.flattened([35, 25, 600, 400]), *expected);
+        self.action(Action::Undo, window, cx);
     }
 
     pub fn check_region(&mut self, crop: Rect, window: &mut Window, cx: &mut Context<Self>) {
@@ -122,6 +217,8 @@ impl Editor {
             image::Rgba([x as u8, (y / 64) as u8, y as u8, 255])
         });
         self.install_long_image(page.clone().into(), window);
+        self.detach_display(window);
+        assert!(self.review.is_some());
         assert!(!self.annotations.can_redo());
         assert!(self.can_share_pin(self.full()));
         self.sample_cover([20, 70, 80, 50]);
@@ -191,6 +288,8 @@ impl Editor {
         let marks = self.annotations.marks();
         assert_eq!(marks.len(), 1);
         assert_eq!(marks[0].text, "SnapRust 截图\n第二行");
+        assert_eq!(marks[0].color, [0x38, 0x8a, 0xff]);
+        assert_eq!(marks[0].width, 8. * self.scale(window)[0]);
         let result = self.flattened(crop);
         self.action(Action::Undo, window, cx);
         assert_ne!(*result, *self.flattened(crop));

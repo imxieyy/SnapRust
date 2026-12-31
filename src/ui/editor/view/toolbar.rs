@@ -221,10 +221,10 @@ impl Editor {
             .flex_col()
             .items_end()
             .gap(px(ROW_GAP))
-            .child(self.tool_row(main, &buttons, selected, placement.cell, cx));
+            .child(self.tool_row(main, &buttons, selected, placement.cell, window, cx));
         if expanded {
             layer = layer.child(
-                self.tool_row(&EXTRA, &extra, selected, placement.cell, cx)
+                self.tool_row(&EXTRA, &extra, selected, placement.cell, window, cx)
                     .self_start(),
             );
         } else if let Some((panel, _)) = options {
@@ -340,6 +340,7 @@ impl Editor {
         buttons: &[Button],
         selected: impl Fn(&Button) -> bool,
         cell: f32,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Div {
         debug_assert_eq!(buttons.len(), row.count);
@@ -354,7 +355,7 @@ impl Editor {
             if row.divider_before.contains(&index) {
                 bar = bar.child(divider());
             }
-            bar = bar.child(self.tool_button(button, selected(&button), cell, cx));
+            bar = bar.child(self.tool_button(button, selected(&button), cell, window, cx));
         }
         bar
     }
@@ -364,6 +365,7 @@ impl Editor {
         button: Button,
         selected: bool,
         cell: f32,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let Button { action, icon, .. } = button;
@@ -373,10 +375,8 @@ impl Editor {
             .flatten();
         let disabled = unavailable.is_some()
             || !crate::platform::SERVICES.supports(action)
-            || (action == Action::Undo
-                && !self.annotations.can_undo()
-                && self.pending_text.is_none())
-            || (action == Action::Redo && !self.annotations.can_redo());
+            || (action == Action::Undo && !self.history_available(window, false))
+            || (action == Action::Redo && !self.history_available(window, true));
         let color = if disabled && !arranging {
             0x86888E
         } else if action == Action::Copy {
@@ -445,7 +445,12 @@ impl Editor {
                         Edit::Place(icon)
                     };
                     editor.arrange(edit, window, cx);
-                } else if !disabled {
+                } else if !disabled
+                    || (editor.pending_text.is_some()
+                        && matches!(action, Action::Undo | Action::Redo))
+                {
+                    // Native typing can change availability between GPUI
+                    // frames. The draft's undo manager rechecks on click.
                     editor.action(action, window, cx);
                 }
             }))

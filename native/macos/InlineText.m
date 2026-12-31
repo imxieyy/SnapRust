@@ -84,7 +84,7 @@ typedef NS_ENUM(NSInteger, SRTextOutcome) {
     // A composing input method gets first use of Return and Escape.
     if (!self.hasMarkedText) {
         if (event.keyCode == kVK_Escape) {
-            [self finish:SRTextCancel];
+            if (!event.isARepeat) [self finish:SRTextCancel];
             return;
         }
         if (event.keyCode == kVK_Return || event.keyCode == kVK_ANSI_KeypadEnter) {
@@ -128,6 +128,18 @@ typedef NS_ENUM(NSInteger, SRTextOutcome) {
 }
 @end
 
+static void SRApplyTextStyle(SRAnnotationView *field, CGFloat size, uint32_t rgb) {
+    // Styling is part of the eventual annotation. Do not replace the string,
+    // reset the insertion point or add a text edit to the draft undo stack.
+    [field.undoManager disableUndoRegistration];
+    field.font = [NSFont systemFontOfSize:size];
+    field.textColor = [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.0
+                                         green:((rgb >> 8) & 255) / 255.0
+                                          blue:(rgb & 255) / 255.0 alpha:1];
+    field.insertionPointColor = field.textColor;
+    [field.undoManager enableUndoRegistration];
+}
+
 static void installTextView(NSView *editor, uint64_t token, NSRect bounds, CGFloat size,
                             uint32_t rgb, NSString *initial) {
     NSView *host = editor.superview;
@@ -159,11 +171,7 @@ static void installTextView(NSView *editor, uint64_t token, NSRect bounds, CGFlo
     field.automaticQuoteSubstitutionEnabled = NO;
     field.automaticDashSubstitutionEnabled = NO;
     field.string = initial;
-    field.font = [NSFont systemFontOfSize:size];
-    field.textColor = [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.0
-                                         green:((rgb >> 8) & 255) / 255.0
-                                          blue:(rgb & 255) / 255.0 alpha:1];
-    field.insertionPointColor = field.textColor;
+    SRApplyTextStyle(field, size, rgb);
     // Core Text exports explicit line breaks only, with no wrapping or padding.
     field.textContainerInset = NSZeroSize;
     field.textContainer.lineFragmentPadding = 0;
@@ -193,17 +201,45 @@ void sr_begin_inline_text(void *view, uint64_t token, double x, double y,
     });
 }
 
+static SRAnnotationView *SRDraft(NSView *editor, uint64_t token) {
+    for (NSView *child in editor.superview.subviews) {
+        if (![child isKindOfClass:NSScrollView.class]) continue;
+        SRAnnotationView *field = ((NSScrollView *)child).documentView;
+        if ([field isKindOfClass:SRAnnotationView.class] &&
+            field.editor == editor && field.token == token) return field;
+    }
+    return nil;
+}
+
 void sr_commit_inline_text(void *view, uint64_t token) {
     __weak NSView *owner = (__bridge NSView *)view;
     dispatch_async(dispatch_get_main_queue(), ^{
-        NSView *editor = owner;
-        for (NSView *child in editor.superview.subviews) {
-            if (![child isKindOfClass:NSScrollView.class]) continue;
-            SRAnnotationView *field = ((NSScrollView *)child).documentView;
-            if ([field isKindOfClass:SRAnnotationView.class] && field.editor == editor && field.token == token) {
-                [field finish:SRTextConfirm];
-                return;
-            }
-        }
+        [SRDraft(owner, token) finish:SRTextConfirm];
     });
+}
+
+void sr_style_inline_text(void *view, uint64_t token, double fontSize, uint32_t rgb) {
+    // Queue behind installation. Never retain a closed window or its field.
+    __weak NSView *owner = (__bridge NSView *)view;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        SRAnnotationView *field = SRDraft(owner, token);
+        if (!field) return;
+        SRApplyTextStyle(field, fontSize, rgb);
+        [field fitText];
+        if (field.window.keyWindow && field.window.firstResponder == owner)
+            [field.window makeFirstResponder:field];
+    });
+}
+
+bool sr_inline_history(void *view, uint64_t token, bool redo, bool apply) {
+    SRAnnotationView *field = SRDraft((__bridge NSView *)view, token);
+    if (!field || field.hasMarkedText) return false;
+    NSUndoManager *undo = field.undoManager;
+    if (redo ? !undo.canRedo : !undo.canUndo) return false;
+    if (apply) {
+        if (redo) [undo redo];
+        else [undo undo];
+        [field fitText];
+    }
+    return true;
 }

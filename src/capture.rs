@@ -10,7 +10,7 @@ pub use snaprust_core::Picture;
 /// Window bounds are in pixels, frontmost first, in top-left coordinates.
 pub struct Capture {
     pub image: FrozenFrame,
-    /// Native display identity. Zero is reserved for local files and samples.
+    /// Native display identity. Zero is reserved for local images, recovered captures and samples.
     pub display: crate::platform::ScreenId,
     /// Full display size in source pixels, even when only a region is frozen.
     pub screen_pixels: [u32; 2],

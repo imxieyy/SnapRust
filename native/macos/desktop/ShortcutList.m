@@ -250,6 +250,7 @@ static NSTextField *label(NSString *text, NSRect frame, CGFloat size, NSColor *c
     [self addReference:@"完成长截图 / 取消拼接" keys:@"回车 / Esc"];
     [self addReference:@"切换长图全览与细节" keys:@"空格"];
     [self addReference:@"缩放贴图 / 调整透明度" keys:@"滚动 / ⌥ 滚动"];
-    [self addReference:@"还原贴图 / 关闭当前贴图" keys:@"双击 / Esc"];
+    [self addReference:@"复制原图 / 另存贴图" keys:@"⌘C / ⌘S"];
+    [self addReference:@"还原贴图 / 关闭当前贴图" keys:@"双击或 ⌘0 / Esc"];
 }
 @end

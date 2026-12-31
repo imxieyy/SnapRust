@@ -1,11 +1,13 @@
 // Real AppKit responders with a hidden panel, synthetic rectangles and local events.
 // Neither the window server's contents nor the system input queue are inspected.
 #import "../native/macos/OCRSelection.h"
+#import "../native/macos/SnapRust.h"
 #import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
 #include <assert.h>
 
 @interface SRSelectionPanel : NSPanel
+@property(nonatomic) uint64_t ocrToken;
 - (instancetype)initWithFrame:(NSRect)frame;
 - (void)beginWithWindows:(NSArray<NSValue *> *)windows completion:(void (^)(CGRect))completion;
 @end
@@ -32,6 +34,12 @@ static CGRect front(void) { return CGRectMake(60, 40, 100, 60); }
 static CGRect back(void) { return CGRectMake(-20, 10, 120, 150); }
 static CGRect result;
 static NSUInteger callbacks;
+static NSUInteger waitCancels;
+
+void sr_dialog_done(uint64_t token, int kind, const char *text) {
+    assert(token == 71 && kind == SRDialogOCR && !text);
+    ++waitCancels;
+}
 
 static HiddenPanel *start(void) {
     HiddenPanel *panel = [[HiddenPanel alloc] initWithFrame:NSMakeRect(-4096, -3072, 200, 120)];
@@ -360,6 +368,30 @@ static void probeCancelsEverySelection(void) {
     assert(interrupted == 3);
 }
 
+static void escapeWhileRecognizing(void) {
+    for (uint64_t token = 71; token <= 72; ++token) {
+        HiddenPanel *panel = [[HiddenPanel alloc] initWithFrame:NSMakeRect(-4096, -3072, 400, 200)];
+        panel.ocrToken = token;
+        __block NSUInteger confirmed = 0;
+        [panel beginWithWindows:@[] completion:^(CGRect region) {
+            assert(!CGRectIsEmpty(region));
+            ++confirmed;
+        }];
+        assert(SRConfirmMeasuredRegion(false));
+        assert(confirmed == 1 && panel.visible && panel.ignoresMouseEvents);
+        assert(!SRConfirmMeasuredRegion(true));
+        assert(sr_finish_ocr_wait(token - 1) && panel.visible);
+        if (token == 71) {
+            key(panel, kVK_Escape, @"\x1b", 0);
+            key(panel, kVK_Escape, @"\x1b", 0);
+            assert(!panel.visible && !sr_finish_ocr_wait(token));
+        } else {
+            assert(sr_finish_ocr_wait(token));
+        }
+        assert(waitCancels == 1 && !panel.visible && panel.closes == 1);
+    }
+}
+
 int main(void) {
     @autoreleasepool {
         [[NSApplication sharedApplication] setActivationPolicy:NSApplicationActivationPolicyProhibited];
@@ -370,6 +402,7 @@ int main(void) {
         dragBackToStart();
         cancelAndRestart();
         measuredRegions();
+        escapeWhileRecognizing();
         releaseAfterCancellation();
         probeCancelsEverySelection();
         puts("PASS: live screenshot and OCR picker, persistent shortcut strip, full crosshair, reverse drag, drag back to start, clipping, windows, blank, full screen and cancellation");

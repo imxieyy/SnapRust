@@ -331,7 +331,10 @@ impl Host {
             // A queued resize can outlive its editor. Reject it before hiding
             // anything or reading any pixels, even on an identical display.
             let Some(editor) = current(cx) else { return };
-            if !self.can_replace(session, monitor) || !windows::hide_editor(editor, cx) {
+            let Ok(Some(owner)) = editor.update(cx, |v, _, _| v.recapture_owner(session)) else {
+                return;
+            };
+            if !self.can_replace(owner, monitor) || !windows::hide_editor(editor, cx) {
                 events::reply(session, EditorReply::Recaptured(None));
                 return;
             }

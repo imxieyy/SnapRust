@@ -112,7 +112,7 @@ impl Editor {
         }
         self.selected_mark = None;
         if let Some(handle) = self.handle(window) {
-            self.drag = Some(Drag::Resize(handle, crop));
+            self.drag = Some(Drag::Resize(handle, crop, self.pointer));
         } else if inside
             && matches!(self.tool, Tool::Select | Tool::Text)
             && let Some(index) = self.mark_at_pointer(crop, window)
@@ -122,7 +122,7 @@ impl Editor {
         } else if clicks >= 2 && inside && self.tool == Tool::Select {
             self.action(Action::Copy, window, cx);
         } else if !inside {
-            self.drag = Some(Drag::New(self.pointer));
+            self.drag = Some(Drag::Reselect(self.pointer, crop));
         } else {
             match self.tool {
                 Tool::Select => self.drag = Some(Drag::Move(self.pointer, crop)),
@@ -157,6 +157,20 @@ impl Editor {
             return;
         }
         cx.notify();
+    }
+
+    pub(super) fn cancel_gesture(&mut self) -> bool {
+        if self.mark_drag.is_some() {
+            self.cancel_mark_selection();
+            return true;
+        }
+        if let Some(drag) = self.drag.take() {
+            self.crop = drag.original();
+        } else if self.draft.take().is_none() {
+            return false;
+        }
+        self.invalidate_selection();
+        true
     }
 
     fn update_drag(&mut self) {
@@ -204,21 +218,28 @@ impl Editor {
             cx.notify();
             return;
         }
-        if let Some(Drag::New([x, y])) = self.drag.take() {
-            if cfg!(windows) && !self.fitted_image() {
-                // Only the live picker highlights windows. In the editor a
-                // click outside the frozen region must not grab an unseen
-                // window. Preserve any real drag, even a one-pixel crop.
-                if self.pointer[0] == x || self.pointer[1] == y {
-                    self.crop = Some(self.last_valid_crop);
+        match self.drag.take() {
+            Some(Drag::New([x, y])) => {
+                if self.pointer[0].abs_diff(x) <= CLICK_TOLERANCE_PIXELS
+                    && self.pointer[1].abs_diff(y) <= CLICK_TOLERANCE_PIXELS
+                {
+                    self.crop = Some(self.target());
                 }
-            } else if self.pointer[0].abs_diff(x) <= CLICK_TOLERANCE_PIXELS
-                && self.pointer[1].abs_diff(y) <= CLICK_TOLERANCE_PIXELS
-            {
-                self.crop = Some(self.target());
+                self.confirm_selection(window, cx);
+                return;
             }
-            self.confirm_selection(window, cx);
-            return;
+            Some(Drag::Reselect([x, y], previous)) => {
+                // A frozen crop has no highlighted window to click. Preserve
+                // any real drag (even one pixel), or restore the old crop.
+                if self.pointer[0] == x || self.pointer[1] == y {
+                    self.crop = Some(previous);
+                    cx.notify();
+                } else {
+                    self.confirm_selection(window, cx);
+                }
+                return;
+            }
+            _ => {}
         }
         if let Some(mark) = self.draft.take() {
             // A click can pick an old object with a drawing tool still
@@ -232,11 +253,52 @@ impl Editor {
                 cx.notify();
                 return;
             }
-            if mark.points.len() > 1 || mark.tool == Tool::Brush {
+            if drawable(&mark) {
                 self.annotations.commit(vec![mark]);
             }
         }
         self.finish_crop_change();
         cx.notify();
+    }
+}
+
+fn drawable(mark: &Mark) -> bool {
+    let (Some(first), Some(last)) = (mark.points.first(), mark.points.last()) else {
+        return false;
+    };
+    match mark.tool {
+        Tool::Brush => true,
+        Tool::Arrow => first != last,
+        Tool::Cover | Tool::Mosaic | Tool::Rectangle | Tool::Ellipse => {
+            first[0] != last[0] && first[1] != last[1]
+        }
+        Tool::Select | Tool::Text => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_rectangles_do_not_consume_history_but_lines_and_dots_still_draw() {
+        let mut mark = Mark {
+            tool: Tool::Brush,
+            points: vec![[3., 4.]],
+            color: [0; 3],
+            width: 3.,
+            text: String::new(),
+        };
+        assert!(drawable(&mark));
+        mark.points.push([3., 8.]);
+        for end in [[3., 8.], [10., 4.]] {
+            mark.points[1] = end;
+            mark.tool = Tool::Arrow;
+            assert!(drawable(&mark));
+            for tool in [Tool::Cover, Tool::Mosaic, Tool::Rectangle, Tool::Ellipse] {
+                mark.tool = tool;
+                assert!(!drawable(&mark));
+            }
+        }
     }
 }
