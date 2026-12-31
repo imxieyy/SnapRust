@@ -99,7 +99,7 @@ macOS 选择「打开 SnapRust」可调出浮动工具栏，悬停查看名称�
 - **全局快捷键**　可单独启用全屏截图、OCR、长截图等操作。例如给全屏截图启用推荐键 `Control + Shift + 1`。「补齐推荐键」会保留已有设置并跳过冲突。
 - **截图编辑**　可修改编辑器内的按键。macOS 点击键位录制，Windows 双击对应行录制。「操作速查」列出了固定按键和手势。
 
-[查看工具栏排序](docs/images/toolbar-order.png) · [查看全局快捷键](docs/images/shortcuts.png) · [Windows 使用说明](docs/windows.md)
+[查看工具栏排序](docs/images/toolbar-order.png) · [查看全局快捷键](docs/images/shortcuts.png) · [Windows 使用说明](docs/windows.md) · [Windows 已知问题与回归清单](docs/windows-regression.md)
 
 ## 从源码构建
 

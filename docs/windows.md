@@ -6,6 +6,10 @@
 
 当前源码支持手动滚动长截图。原生采集、控制条、长图编辑与导出已在 Windows 11 x64 上实测，详见[长截图验证记录](windows-performance.md#手动滚动长截图)。早期 1.0.0 发布包可能没有这个入口。
 
+## 本轮回归测试
+
+按 [历史问题与 Windows 复测清单](windows-regression.md) 构建并验证最新源码。优先复测文档持有焦点时按 Esc、贴图再次入图、外接屏断开及取消后的异步结果。
+
 ## 下载安装
 
 在 [SnapRust 1.0.0 发布页](https://github.com/imxieyy/SnapRust/releases/tag/v1.0.0) 选择一个文件名含 Windows-x64 的安装包或便携包。发布包无需安装 Rust、Visual Studio 或 WiX。文件尚未签名，可用 `Get-FileHash` 将下载文件的 SHA-256 与发布页核对。
