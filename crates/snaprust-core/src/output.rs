@@ -161,6 +161,37 @@ mod tests {
         assert_eq!(fs::read(path).unwrap(), b"second");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn editing_the_confirmed_target_in_place_cancels_the_save() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("另存为.png");
+        fs::write(&path, b"first").unwrap();
+        let initial = file_identity(&path).unwrap();
+        fs::write(&path, b"second").unwrap();
+        assert!(save_png(&path, initial, b"other").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+
+        // Even an edit with the same byte count must be noticed. Set the
+        // timestamp explicitly so this works on coarse-grained file systems.
+        let initial = file_identity(&path).unwrap();
+        fs::write(&path, b"latest").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        assert!(save_png(&path, initial, b"other").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"latest");
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+        assert_eq!(
+            encode(&picture(90), Destination::File(path.clone())),
+            Ok(Export::Saved)
+        );
+        assert_eq!(image::open(&path).unwrap().into_rgba8(), *picture(90));
+    }
+
     #[test]
     fn failed_save_keeps_existing_data_and_does_not_expose_paths() {
         let directory = tempfile::tempdir().unwrap();

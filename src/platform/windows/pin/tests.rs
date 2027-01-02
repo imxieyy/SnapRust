@@ -71,6 +71,99 @@ fn check_stale_requests(sample: &Picture, monitor: Monitor, first: &Pin, second:
     }
 }
 
+fn check_stack(sample: &Picture, monitor: Monitor, first: &Pin, second: &Pin) {
+    let [x, y, width, height] = view::center(sample, monitor);
+    let point = POINT {
+        x: x + width / 2,
+        y: y + height / 2,
+    };
+    // SAFETY: Query only the shared center of this thread's overlapping pins.
+    unsafe {
+        first.focus();
+        assert_eq!(WindowFromPoint(point), first.hwnd);
+        toggle_all();
+        assert_eq!(IsWindowVisible(first.hwnd), 0);
+        assert_eq!(IsWindowVisible(second.hwnd), 0);
+        SendMessageW(first.hwnd, WM_KEYDOWN, VK_ESCAPE.into(), 1);
+        assert_ne!(IsWindow(first.hwnd), 0, "hidden pins must ignore Escape");
+        toggle_all();
+        assert_eq!(WindowFromPoint(point), first.hwnd);
+        toggle_all();
+        let third = open(sample, monitor, 0);
+        toggle_all();
+        for pin in [first, second, &third] {
+            assert_eq!(IsWindowVisible(pin.hwnd), 0);
+        }
+        toggle_all();
+        assert_eq!(WindowFromPoint(point), third.hwnd);
+        third.close();
+        assert_eq!(WindowFromPoint(point), first.hwnd);
+        second.focus();
+    }
+}
+
+fn ctrl(hwnd: HWND, key: u16) {
+    // SAFETY: Only this test thread's private keyboard state changes. Restore
+    // it before asserting and never inject input into a different window.
+    unsafe {
+        let mut original = [0; 256];
+        assert_ne!(GetKeyboardState(original.as_mut_ptr()), 0);
+        let mut ctrl = original;
+        ctrl[VK_CONTROL as usize] = 0x80;
+        assert_ne!(SetKeyboardState(ctrl.as_ptr()), 0);
+        SendMessageW(hwnd, WM_KEYDOWN, key.into(), 1);
+        assert_ne!(SetKeyboardState(original.as_ptr()), 0);
+    }
+}
+
+#[test]
+#[ignore = "Opens the pinned image Save As dialog and cancels without writing a file"]
+fn cancel_pin_save() {
+    super::super::screen::enable_per_monitor_dpi();
+    let sample = Arc::new(RgbaImage::from_pixel(320, 160, Rgba([24, 32, 64, 255])));
+    let pin = open(&sample, Monitor::under_cursor().unwrap(), 0);
+    let owner = pin.hwnd as usize;
+    let cancel = std::thread::spawn(move || {
+        let owner = owner as HWND;
+        let start = Instant::now();
+        let mut sent = false;
+        while start.elapsed().as_secs() < 8 {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            // SAFETY: The UI thread holds the pin until join. Only address
+            // its own visible modal file dialog. Never send global input.
+            unsafe {
+                let dialog = GetLastActivePopup(owner);
+                if dialog == owner || dialog.is_null() {
+                    if sent {
+                        return true;
+                    }
+                    continue;
+                }
+                if GetWindow(dialog, GW_OWNER) != owner
+                    || GetWindowThreadProcessId(dialog, null_mut())
+                        != GetWindowThreadProcessId(owner, null_mut())
+                    || IsWindowVisible(dialog) == 0
+                {
+                    continue;
+                }
+                if !sent {
+                    sent = PostMessageW(dialog, WM_KEYDOWN, VK_ESCAPE.into(), 1) != 0;
+                } else if start.elapsed().as_secs() >= 5 {
+                    PostMessageW(dialog, WM_CLOSE, 0, 0);
+                    return false;
+                }
+            }
+        }
+        false
+    });
+    ctrl(pin.hwnd, VK_S);
+    assert!(cancel.join().unwrap(), "expected Esc to close Save As");
+    assert!(!busy());
+    assert!(confirm_paint(&pin));
+    assert!(Arc::ptr_eq(&pin.image, &sample));
+    pin.close();
+}
+
 #[test]
 #[ignore = "Shows temporary synthetic pins and checks native focus, drag, scaling and Escape"]
 fn native_pin_lifecycle() {
@@ -87,6 +180,7 @@ fn native_pin_lifecycle() {
         let second = open(&sample, monitor, 60);
         if round == 0 {
             check_stale_requests(&sample, monitor, &first, &second);
+            check_stack(&sample, monitor, &first, &second);
         }
         let hwnd = first.hwnd;
         let other = second.hwnd;
@@ -114,6 +208,26 @@ fn native_pin_lifecycle() {
                 0
             );
             assert!(alpha < 255);
+            if round == 0 {
+                // Stop at the event boundary: inspect both payloads but never
+                // publish anything to the user's clipboard from this test.
+                ctrl(hwnd, VK_C);
+                assert!(first.output.busy() && !second.output.busy());
+                let deadline = Instant::now() + std::time::Duration::from_secs(8);
+                loop {
+                    if let Ok(Event::PinExported(token, result)) = replies.try_recv() {
+                        let crate::output::Export::Clipboard(payload) = result.unwrap() else {
+                            panic!("Ctrl+C did not prepare an image");
+                        };
+                        super::super::clipboard::tests::check_payload(payload, &sample);
+                        complete(token, Ok(crate::output::Export::Saved));
+                        break;
+                    }
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(std::time::Duration::from_millis(3));
+                }
+                assert!(!busy());
+            }
             let path = dir.path().join("贴图原图.png");
             first.start(crate::output::Destination::File(path.clone()));
             first.close();
@@ -131,8 +245,26 @@ fn native_pin_lifecycle() {
             assert!(!busy());
             assert!(image::open(&path).unwrap().into_rgba8() == original);
             std::fs::remove_file(path).unwrap();
-            SendMessageW(hwnd, WM_LBUTTONDBLCLK, 0, 0);
-            assert_eq!(first.bounds().unwrap()[2..], before[2..]);
+            let [ox, oy] = monitor.origin;
+            let [w, h] = monitor.size.map(|d| d as i32);
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                ox + w - before[2] * 3 / 4,
+                oy + h - before[3] * 3 / 4,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            if round == 1 {
+                ctrl(hwnd, VK_0);
+            } else {
+                SendMessageW(hwnd, WM_LBUTTONDBLCLK, 0, 0);
+            }
+            assert_eq!(
+                first.bounds().unwrap(),
+                [ox + w - before[2], oy + h - before[3], before[2], before[3]]
+            );
             assert_eq!(first.opacity.get(), 255);
             assert!(first.image.as_ref() == &original);
             SendMessageW(hwnd, WM_KEYDOWN, VK_ESCAPE.into(), 1);

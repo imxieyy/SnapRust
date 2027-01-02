@@ -1,6 +1,9 @@
 ﻿# Integration test with a private copy of the release and a fake user profile.
 # Does not run the application or install anything into the actual profile.
+param([string] $Executable = (Join-Path $PSScriptRoot '..\..\target\release\snaprust.exe'))
+
 $ErrorActionPreference = 'Stop'
+$binary = (Get-Item -LiteralPath $Executable).FullName
 $source = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $notices = @('LICENSE', 'THIRD_PARTY_NOTICES.txt')
 $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
@@ -65,7 +68,7 @@ try {
     $script = Join-Path $sandbox 'scripts\package-windows.ps1'
     # A custom build must work without the default target or any installer files.
     $custom = Join-Path $sandbox '自定义 构建.exe'
-    [IO.File]::Copy("$source\target\release\snaprust.exe", $custom)
+    [IO.File]::Copy($binary, $custom)
     $portable = & $script -Portable -Executable $custom
     [IO.File]::Copy($custom, "$sandbox\target\release\snaprust.exe")
     Assert-Package $portable $portableEntries

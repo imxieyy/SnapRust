@@ -1,7 +1,7 @@
 //! Only the dialog's record button accepts raw keystrokes. It never installs
 //! a hook or changes any other window's input handling.
 use super::{RECORD, STATUS, recorded, set, settings};
-use crate::platform::keys;
+use settings::chord;
 use std::{cell::Cell, ptr::null_mut};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
@@ -68,21 +68,6 @@ pub(super) fn forward(slot: usize) -> bool {
     true
 }
 
-fn chord(key: u16, modifiers: [bool; 4]) -> Option<String> {
-    let mut value = String::new();
-    for ((prefix, _), held) in keys::MODIFIERS.into_iter().zip(modifiers) {
-        if held {
-            value.push_str(prefix);
-        }
-    }
-    match key {
-        VK_A..=VK_Z | VK_0..=VK_9 => value.push((key as u8).to_ascii_lowercase() as char),
-        VK_F1..=VK_F19 => value.push_str(&format!("f{}", key - VK_F1 + 1)),
-        _ => return None,
-    }
-    Some(value)
-}
-
 fn key_down(hwnd: HWND, key: u16) {
     match key {
         VK_ESCAPE => {
@@ -91,16 +76,7 @@ fn key_down(hwnd: HWND, key: u16) {
         VK_BACK | VK_DELETE => recorded(hwnd, ""),
         VK_SHIFT | VK_CONTROL | VK_MENU | VK_LWIN | VK_RWIN | VK_LSHIFT..=VK_RMENU => {}
         _ => {
-            // SAFETY: Read only the modifier state in this thread's message
-            // queue for the key being handled. No asynchronous polling.
-            let down = |vk: u16| unsafe { GetKeyState(vk.into()) < 0 };
-            let mods = [
-                down(VK_CONTROL),
-                down(VK_MENU),
-                down(VK_SHIFT),
-                down(VK_LWIN) || down(VK_RWIN),
-            ];
-            if let Some(value) = chord(key, mods) {
+            if let Some(value) = chord(key, settings::modifiers()) {
                 recorded(hwnd, &value);
             } else {
                 set(

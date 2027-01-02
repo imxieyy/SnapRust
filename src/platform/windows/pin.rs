@@ -30,6 +30,7 @@ use windows_sys::{
 };
 
 const MK_CONTROL: usize = 8;
+const PICKABLE: *const u16 = w!("SnapRust.Pin.Pickable");
 
 struct Pin {
     hwnd: HWND,
@@ -55,6 +56,18 @@ thread_local! {
 
 fn lookup(hwnd: HWND) -> Option<Rc<Pin>> {
     PINS.with_borrow(|pins| pins.iter().find(|p| p.hwnd == hwnd).cloned())
+}
+
+pub(super) fn owns(hwnd: HWND) -> bool {
+    PINS.with_borrow(|pins| pins.iter().any(|pin| pin.hwnd == hwnd))
+}
+
+// A file editor launched from Explorer can have its own UI process.
+// This marker is only a geometry hint. It never authorizes window control.
+pub(super) fn marked_for_picker(hwnd: HWND) -> bool {
+    // SAFETY: Read a handle-sized value synchronously, without following
+    // pointers or sending a message to the other window.
+    unsafe { GetPropW(hwnd, PICKABLE) == hwnd }
 }
 
 pub(crate) fn any() -> bool {
@@ -88,19 +101,35 @@ pub(crate) fn close_all() {
     for pin in PINS.with_borrow(Clone::clone) {
         pin.close();
     }
+    super::picker::pins_changed();
 }
 
 pub(crate) fn toggle_all() {
     let pins = PINS.with_borrow(Clone::clone);
     // SAFETY: UI-thread snapshot. Keep the owner of a modal dialog visible.
     unsafe {
-        let show = pins.iter().all(|p| IsWindowVisible(p.hwnd) == 0);
+        // Only change visibility. Showing in creation order with ShowWindow
+        // can bring a newer pin in front of one that the user raised later.
+        let visibility = if pins.iter().any(|p| IsWindowVisible(p.hwnd) != 0) {
+            SWP_HIDEWINDOW
+        } else {
+            SWP_SHOWWINDOW
+        };
         for pin in pins {
             if !pin.output.busy() {
-                ShowWindow(pin.hwnd, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+                SetWindowPos(
+                    pin.hwnd,
+                    null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | visibility,
+                );
             }
         }
     }
+    super::picker::pins_changed();
 }
 
 /// GPUI posts an asynchronous hide when it drops the editor. Its callbacks
@@ -152,7 +181,7 @@ pub(crate) fn pin(
     true
 }
 
-fn create(image: Picture, [x, y, w, h]: view::Bounds) -> Option<HWND> {
+pub(super) fn create(image: Picture, [x, y, w, h]: view::Bounds) -> Option<HWND> {
     if image.width() == 0 || image.height() == 0 || w <= 0 || h <= 0 {
         return None;
     }
@@ -201,6 +230,9 @@ fn create(image: Picture, [x, y, w, h]: view::Bounds) -> Option<HWND> {
                 painted: Cell::new(false),
             }))
         });
+        // Publish the HWND itself, never a pointer into this process. A
+        // failed property write still leaves local picking available.
+        SetPropW(hwnd, PICKABLE, hwnd);
         // Do not take focus while the GPUI source is being updated.
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         InvalidateRect(hwnd, null(), 0);
@@ -257,6 +289,8 @@ impl Pin {
             if flags & (1 << 30) != 0
                 || GetForegroundWindow() != self.hwnd
                 || GetFocus() != self.hwnd
+                || IsWindowVisible(self.hwnd) == 0
+                || IsWindowEnabled(self.hwnd) == 0
                 || self.output.busy()
             {
                 return;
@@ -341,6 +375,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             WM_PAINT => pin.paint(),
             WM_CLOSE => pin.close(),
             WM_NCDESTROY => {
+                RemovePropW(hwnd, PICKABLE);
                 pin.forget();
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }

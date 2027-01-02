@@ -11,7 +11,6 @@ use gpui::{AsyncWindowContext, Context, Window};
 use snaprust_core::scroll::{Progress, Stitcher, supported_size};
 use std::time::{Duration, Instant};
 
-#[cfg(target_os = "macos")]
 const INTERRUPTED: &str = "显示器已变化，已停止采集并保留已拼接的内容。";
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -207,7 +206,6 @@ async fn collect(
             Some(Signal::Frame(_)) => continue,
             #[cfg(target_os = "macos")]
             Some(Signal::Idle) => continue,
-            #[cfg(target_os = "macos")]
             Some(Signal::Interrupted) => break INTERRUPTED,
             None => {}
         }
@@ -227,7 +225,6 @@ async fn collect(
                 Some(Signal::Cancel) => return Outcome::original(""),
                 Some(Signal::Finish) => finishing = true,
                 Some(Signal::Frame(Some(image))) => break image,
-                #[cfg(target_os = "macos")]
                 Some(Signal::Interrupted) => break 'capture INTERRUPTED,
                 #[cfg(target_os = "macos")]
                 Some(Signal::Idle) => {
@@ -292,7 +289,6 @@ async fn collect(
     }
     if stitcher.height() == initial_height {
         return Outcome::original(match message {
-            #[cfg(target_os = "macos")]
             INTERRUPTED => "显示器已变化，已停止采集并保留原图。",
             CAPTURE_FAILED => message,
             LIMIT_REACHED => "长图超出上限，请缩小选区重试。",

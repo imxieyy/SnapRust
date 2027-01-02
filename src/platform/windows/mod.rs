@@ -8,6 +8,7 @@ mod picker;
 pub(crate) mod pin;
 mod pixels;
 mod recognition;
+mod save;
 mod screen;
 pub(crate) mod scroll;
 pub(crate) mod session;
@@ -22,7 +23,7 @@ pub(crate) use clipboard::{
 };
 #[cfg(test)]
 pub(crate) use dialogs::show_live_result;
-pub(crate) use dialogs::{show_result, show_settings};
+pub(crate) use dialogs::{ocr_wait, show_result, show_settings};
 pub(crate) use overlay::{focus_editor, hide_editor, show_editor};
 pub(crate) use picker::cancel as cancel_picker;
 #[cfg(test)]
@@ -32,9 +33,8 @@ pub(crate) use screen::{FrameRequest, Monitor};
 pub(crate) use tray::Tray;
 
 use super::{DialogKind, EditorServices};
-use crate::events::{self, DialogResult, EditorReply, SessionId};
+use crate::events::{self, SessionId};
 use gpui::{App, Window};
-use std::path::Path;
 use windows_sys::{
     Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MB_TOPMOST, MessageBoxW},
     core::w,
@@ -77,26 +77,16 @@ pub(crate) fn run() {
     }
 }
 
-pub(crate) fn dialog(_: &Window, session: SessionId, kind: DialogKind, text: &str, cx: &mut App) {
-    if kind != DialogKind::Save {
+pub(crate) fn dialog(
+    window: &Window,
+    session: SessionId,
+    kind: DialogKind,
+    text: &str,
+    cx: &mut App,
+) {
+    if kind == DialogKind::Save {
+        save::editor(window, session, cx);
+    } else {
         events::send(events::Event::ShowResult(session, kind, text.to_owned()));
-        return;
     }
-    let choice = cx.prompt_for_new_path(Path::new(""), Some("SnapRust.png"));
-    cx.spawn(async move |_| {
-        let result = match choice.await {
-            Ok(Ok(Some(p))) if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) => {
-                DialogResult::SaveTo(p)
-            }
-            Ok(Ok(None)) => DialogResult::Cancelled,
-            _ => {
-                // Never append an extension after the OS overwrite prompt:
-                // doing so might silently replace a different file.
-                message("无法保存，请重试并选择以 .png 结尾的文件名。");
-                DialogResult::Cancelled
-            }
-        };
-        events::reply(session, EditorReply::Dialog(result));
-    })
-    .detach();
 }

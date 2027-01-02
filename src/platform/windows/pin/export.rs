@@ -1,16 +1,12 @@
 //! A pin stays alive during its save dialog or export. Workers enqueue
 //! results by request token. No HWND or borrowed image crosses threads.
-use super::super::{clipboard, message};
+use super::super::{clipboard, message, save};
 use super::{PINS, Pin};
 use crate::{
     events::{self, Event},
     output::{Destination, Export, encode},
 };
-use std::{cell::Cell, ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
-use windows_sys::{
-    Win32::{Foundation::HWND, UI::Controls::Dialogs::*},
-    core::w,
-};
+use std::cell::Cell;
 
 thread_local! {
     // Two different pins can start copying at the same clipboard version.
@@ -55,7 +51,7 @@ impl Pin {
         if self.output.busy.replace(true) {
             return;
         }
-        if let Some(path) = destination(self.hwnd) {
+        if let Some(path) = save::destination(self.hwnd, "另存贴图") {
             self.start(Destination::File(path));
         } else {
             self.output.busy.set(false);
@@ -97,49 +93,4 @@ impl Pin {
         }
         self.output.busy.set(false);
     }
-}
-
-fn destination(owner: HWND) -> Option<PathBuf> {
-    let mut path = vec![0u16; 32768];
-    for (dst, ch) in path.iter_mut().zip("SnapRust.png".encode_utf16()) {
-        *dst = ch;
-    }
-    let mut dialog = OPENFILENAMEW {
-        lStructSize: size_of::<OPENFILENAMEW>() as u32,
-        hwndOwner: owner,
-        lpstrFile: path.as_mut_ptr(),
-        nMaxFile: path.len() as u32,
-        lpstrTitle: w!("另存贴图"),
-        lpstrFilter: w!("PNG 图片\0*.png\0"),
-        lpstrDefExt: w!("png"),
-        nFilterIndex: 1,
-        Flags: OFN_EXPLORER
-            | OFN_ENABLESIZING
-            | OFN_NOCHANGEDIR
-            | OFN_OVERWRITEPROMPT
-            | OFN_PATHMUSTEXIST
-            | OFN_HIDEREADONLY
-            | OFN_DONTADDTORECENT,
-        ..Default::default()
-    };
-    // SAFETY: The busy guard keeps this owner alive throughout the UI-thread
-    // modal loop. All pointers are either static or valid until it returns.
-    unsafe {
-        if GetSaveFileNameW(&mut dialog) == 0 {
-            if CommDlgExtendedError() != 0 {
-                message("无法打开保存窗口，请稍后重试。");
-            }
-            return None;
-        }
-    }
-    let len = path.iter().position(|&ch| ch == 0)?;
-    let path = PathBuf::from(OsString::from_wide(&path[..len]));
-    if !path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("png"))
-    {
-        message("请使用以 .png 结尾的文件名。");
-        return None;
-    }
-    Some(path)
 }

@@ -11,6 +11,7 @@ try {
     $version = [regex]::Match($manifest, '(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"').Groups[1].Value
     if (!$version) { throw 'Expected a numeric three-part version in Cargo.toml.' }
     $target = 'x86_64-pc-windows-msvc'
+    $buildProfile = 'windows-size'
     $assets = [IO.Directory]::CreateDirectory((Join-Path $root 'target\windows-assets')).FullName
     & "$PSScriptRoot\write-icon.ps1" -Path "$assets\SnapRust.ico"
     $resource = Join-Path $assets 'SnapRust.res'
@@ -56,10 +57,21 @@ END
         $flags += "--remap-path-prefix=$($path.Replace('\','/'))=$alias"
     }
     $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
-    & cargo rustc --release --locked --target $target -p snaprust --bin snaprust -- "-Clink-arg=$resource"
+    # Cargo may use a custom target directory. Only package the binary
+    # reported by this invocation, including on a cache hit.
+    $artifacts = @(
+        & cargo rustc --profile $buildProfile --locked --target $target -p snaprust --bin snaprust `
+            --message-format=json-render-diagnostics -- "-Clink-arg=$resource" |
+            ForEach-Object { ConvertFrom-Json -InputObject $_ } |
+            Where-Object {
+                $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'snaprust' -and
+                $_.target.kind -contains 'bin' -and !$_.profile.test -and $_.executable
+            }
+    )
     if ($LASTEXITCODE) { throw 'SnapRust build failed.' }
+    if ($artifacts.Count -ne 1) { throw 'Cargo did not report a unique SnapRust executable.' }
 
-    $exe = Join-Path $root "target\$target\release\snaprust.exe"
+    $exe = (Get-Item -LiteralPath $artifacts[0].executable).FullName
     if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ne $version) { throw 'Wrong application version.' }
     $bytes = [IO.File]::ReadAllBytes($exe)
     $strings = [Text.Encoding]::UTF8.GetString($bytes)

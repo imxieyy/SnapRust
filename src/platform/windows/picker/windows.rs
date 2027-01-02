@@ -1,13 +1,14 @@
 //! Front-to-back geometry only. Do not request titles, icons or window contents.
 use super::{Monitor, Rect, geometry};
+use crate::platform::windows::pin;
 use std::mem::size_of_val;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, RECT},
     Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
     UI::WindowsAndMessaging::{
         EnumWindows, GWL_EXSTYLE, GetClassNameW, GetShellWindow, GetWindowLongW, GetWindowRect,
-        GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TRANSPARENT,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     },
 };
 
@@ -41,12 +42,26 @@ unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> i32 {
             || IsWindowVisible(hwnd) == 0
             || IsIconic(hwnd) != 0
             || GetWindowThreadProcessId(hwnd, &mut pid) == 0
-            || pid == std::process::id()
-            || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32
-                & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)
-                != 0
         {
             return 1;
+        }
+        // Keep all of our overlays out of the list except visible pins.
+        if pid == std::process::id() {
+            if !pin::owns(hwnd) {
+                return 1;
+            }
+        } else {
+            let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if style & (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) != 0 {
+                return 1;
+            }
+            if style & WS_EX_TOOLWINDOW != 0
+                && (style & WS_EX_LAYERED == 0
+                    || style & WS_EX_TOPMOST == 0
+                    || !pin::marked_for_picker(hwnd))
+            {
+                return 1;
+            }
         }
         // Explorer can host the desktop in a second top-level worker window.
         // Treat empty desktop clicks as empty instead of confirming all pixels.
@@ -86,3 +101,6 @@ unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> i32 {
     }
     1
 }
+
+#[cfg(test)]
+mod tests;

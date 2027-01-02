@@ -14,10 +14,14 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 // Holding the file through the comparison prevents reuse of an ID during
 // encoding. The full 128-bit ID distinguishes files on both NTFS and ReFS.
+// Truncating and rewriting the same file does not change its ID, so retain
+// the length and write timestamp from the same handle as well.
 pub(super) struct FileIdentity {
     _file: File,
     volume: u64,
     id: [u8; 16],
+    length: u64,
+    written: u64,
 }
 
 impl FileIdentity {
@@ -54,13 +58,18 @@ impl FileIdentity {
             _file: file,
             volume: info.VolumeSerialNumber,
             id: info.FileId.Identifier,
+            length: metadata.file_size(),
+            written: metadata.last_write_time(),
         })
     }
 }
 
 impl PartialEq for FileIdentity {
     fn eq(&self, other: &Self) -> bool {
-        self.volume == other.volume && self.id == other.id
+        self.volume == other.volume
+            && self.id == other.id
+            && self.length == other.length
+            && self.written == other.written
     }
 }
 impl Eq for FileIdentity {}

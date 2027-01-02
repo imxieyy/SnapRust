@@ -65,9 +65,22 @@ sealed class ShortcutsTest
     [DllImport("kernel32.dll")] static extern SafeFileHandle CreateToolhelp32Snapshot(uint flags, uint pid);
     [DllImport("kernel32.dll")] static extern bool Process32FirstW(SafeFileHandle snapshot, ref ProcessEntry entry);
     [DllImport("kernel32.dll")] static extern bool Process32NextW(SafeFileHandle snapshot, ref ProcessEntry entry);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder path, ref uint size);
+
+    // A newly started process can appear in the snapshot before MainModule
+    // exists. Borrow the live process handle for this synchronous query only.
+    static string ImagePath(Process process)
+    {
+        var path = new StringBuilder(32768);
+        uint length = (uint)path.Capacity;
+        return QueryFullProcessImageName(process.Handle, 0, path, ref length) ? path.ToString() : null;
+    }
 
     Process WaitForChild()
     {
+        var expected = ImagePath(app);
+        Check(!String.IsNullOrEmpty(expected), "Cannot identify the test tray executable");
         var timer = Stopwatch.StartNew();
         while (!app.HasExited && timer.ElapsedMilliseconds < 8000)
         {
@@ -81,9 +94,8 @@ sealed class ShortcutsTest
                     var child = Process.GetProcessById(entry.Pid);
                     // Hold the verified child handle through shutdown. Never match
                     // a running user's SnapRust by executable name alone.
-                    if (child.Handle != IntPtr.Zero && child.StartTime >= app.StartTime &&
-                        String.Equals(child.MainModule.FileName, app.MainModule.FileName,
-                                      StringComparison.OrdinalIgnoreCase)) return child;
+                    if (child.StartTime >= app.StartTime &&
+                        String.Equals(ImagePath(child), expected, StringComparison.OrdinalIgnoreCase)) return child;
                     child.Dispose();
                 } while (Process32NextW(snapshot, ref entry));
             }

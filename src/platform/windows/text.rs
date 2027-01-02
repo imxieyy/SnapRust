@@ -6,7 +6,9 @@ mod render;
 mod tests;
 
 use super::super::TextInput;
+use super::settings;
 use crate::events::{self, DialogResult, EditorReply, SessionId};
+use crate::ui::editor::bindings;
 use gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use render::Face;
@@ -80,9 +82,12 @@ fn draft(window: &Window, session: SessionId) -> Option<Rc<Field>> {
 }
 
 fn style(window: &Window, session: SessionId, size: f64, rgb: u32) {
-    let Some(field) = draft(window, session) else {
-        return;
-    };
+    if let Some(field) = draft(window, session) {
+        style_field(&field, size, rgb);
+    }
+}
+
+fn style_field(field: &Field, size: f64, rgb: u32) {
     // SAFETY: This thread owns the control. Keep the previous font alive
     // until EDIT accepts the replacement, without borrowing across messages.
     unsafe {
@@ -100,9 +105,10 @@ fn style(window: &Window, session: SessionId, size: f64, rgb: u32) {
 }
 
 fn history(window: &Window, session: SessionId, redo: bool, apply: bool) -> bool {
-    let Some(field) = draft(window, session) else {
-        return false;
-    };
+    draft(window, session).is_some_and(|field| field_history(&field, redo, apply))
+}
+
+fn field_history(field: &Field, redo: bool, apply: bool) -> bool {
     let edit = field.edit.get();
     // SAFETY: The standard EDIT has a single reversible operation. Each
     // successful EM_UNDO changes direction until the next text change.
@@ -238,15 +244,34 @@ fn install(
     }
 }
 
+fn inline_save(key: u16, modifiers: [bool; 4]) -> bool {
+    let [control, alt, shift, win] = modifiers;
+    // Don't look up plain typing (including Shift+digits) or steal native
+    // text-editing combinations even if a screenshot command uses them.
+    if !matches!(key, VK_F1..=VK_F19) && !control && !alt && !win {
+        return false;
+    }
+    if control
+        && !alt
+        && !win
+        && (matches!(key, VK_V | VK_Z) || !shift && matches!(key, VK_A | VK_C | VK_X | VK_Y))
+    {
+        return false;
+    }
+    settings::chord(key, modifiers).is_some_and(|chord| bindings::is_save_chord(&chord))
+}
+
 impl Field {
-    fn key(&self, key: u16, shift: bool, control: bool) -> bool {
+    fn key(&self, key: u16, modifiers: [bool; 4]) -> bool {
         // Return and Escape belong to an active input method first. Other
         // editing keys, including Ctrl+C/V/X/Z, always stay with the EDIT.
         if self.composing.get() {
             return false;
         }
+        let [control, alt, shift, win] = modifiers;
         let edit = self.edit.get();
         match key {
+            VK_RETURN | VK_ESCAPE if alt || win => return false,
             VK_ESCAPE => self.request(Outcome::Cancel),
             VK_RETURN if shift => {
                 // SAFETY: The synchronous edit operation copies the static CRLF.
@@ -255,13 +280,13 @@ impl Field {
                 }
             }
             VK_RETURN => self.request(Outcome::Commit),
-            VK_S if control => self.request(Outcome::Save),
-            VK_A if control => {
+            VK_A if control && !alt && !shift && !win => {
                 // SAFETY: Select all locally; no clipboard operation is needed.
                 unsafe {
                     SendMessageW(edit, EM_SETSEL, 0, -1);
                 }
             }
+            _ if inline_save(key, modifiers) => self.request(Outcome::Save),
             _ => return false,
         }
         true
@@ -507,16 +532,20 @@ unsafe extern "system" fn handler(
                 WM_IME_STARTCOMPOSITION => field.composing.set(true),
                 WM_IME_ENDCOMPOSITION => field.composing.set(false),
                 WM_KILLFOCUS => field.request(Outcome::Commit),
-                WM_KEYDOWN
-                    if field.key(
-                        wp as u16,
-                        GetKeyState(VK_SHIFT.into()) < 0,
-                        GetKeyState(VK_CONTROL.into()) < 0,
-                    ) =>
-                {
-                    return 0;
+                WM_KEYDOWN | WM_SYSKEYDOWN => {
+                    let key = wp as u16;
+                    let modifiers = settings::modifiers();
+                    // AltGr produces Ctrl+Right Alt on multilingual layouts.
+                    let altgr = modifiers[0]
+                        && modifiers[1]
+                        && GetKeyState(VK_RMENU.into()) < 0
+                        && matches!(key, VK_A..=VK_Z | VK_0..=VK_9);
+                    if !altgr && field.key(key, modifiers) {
+                        return 0;
+                    }
                 }
                 // TranslateMessage already queued WM_CHAR for handled keys.
+                WM_CHAR | WM_SYSCHAR if field.outcome.get() == Some(Outcome::Save) => return 0,
                 WM_CHAR if !field.composing.get() && matches!(wp, 1 | 13 | 19 | 27) => return 0,
                 _ => {}
             }

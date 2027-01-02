@@ -14,7 +14,7 @@ sealed class ScrollTest
     readonly Process app;
     readonly string folder;
     IntPtr editor, bar;
-    readonly Rectangle crop;
+    Rectangle crop { get { return doc.Crop; } }
     readonly uint clipboard;
 
     ScrollTest(Process process, ScrollDocument document, string temp)
@@ -22,7 +22,6 @@ sealed class ScrollTest
         app = process;
         doc = document;
         folder = temp;
-        crop = document.Crop;
         clipboard = Win.GetClipboardSequenceNumber();
     }
 
@@ -88,7 +87,7 @@ sealed class ScrollTest
     }
 
     // Send the resident's Select or direct long-screenshot command.
-    // No desktop-wide hotkey registration or synthetic system input.
+    // This uses the private pipe rather than desktop-wide hotkeys.
     void Select(bool directScroll)
     {
         doc.ScrollTo(0);
@@ -307,10 +306,124 @@ sealed class ScrollTest
         Pump(110);
     }
 
+    // A posted WM_KEYDOWN to an inactive toolbar is deliberately rejected.
+    // Generate Escape only while our disposable foreground window owns input.
+    void PressEscape(IntPtr target, Action whileHeld = null)
+    {
+        Pump(80);
+        CheckRegion();
+        foreach (int key in new[] { 16, 17, 18, 27, 91, 92 })
+            if (Win.GetAsyncKeyState(key) < 0) throw new Exception("Testing keys already held");
+        if (!Win.Owns(target, Process.GetCurrentProcess().Id) || Win.GetForegroundWindow() != target)
+            throw new Exception("Refusing Escape outside the test window");
+        try
+        {
+            Win.keybd_event(27, 1, 0, UIntPtr.Zero);
+            if (whileHeld != null) whileHeld();
+            Pump(120);
+        }
+        finally { Win.keybd_event(27, 1, 2, UIntPtr.Zero); }
+    }
+
+    void CheckUnrelatedEscape()
+    {
+        using (var unrelated = new Form { FormBorderStyle = FormBorderStyle.None,
+            StartPosition = FormStartPosition.Manual, ShowInTaskbar = false, TopMost = true,
+            Bounds = new Rectangle(doc.Left, doc.Top, 32, 32) })
+        {
+            unrelated.Show();
+            unrelated.Activate();
+            PressEscape(unrelated.Handle);
+            Pump(180);
+            if (!Win.IsWindowVisible(bar)) throw new Exception("Unrelated Escape cancelled capture");
+            PressEscape(unrelated.Handle, () => {
+                // A popup can dismiss on the down event and hand focus
+                // back to the page before Escape has been released.
+                unrelated.Close();
+                doc.Activate();
+                Until(() => Win.GetForegroundWindow() == doc.Handle, "popup returned focus");
+            });
+            Pump(160);
+            if (!Win.IsWindowVisible(bar)) throw new Exception("Popup Escape leaked into document");
+        }
+        doc.Activate();
+        Until(() => Win.GetForegroundWindow() == doc.Handle, "document reactivated");
+    }
+
+    void DocumentEscape(string mode, int step)
+    {
+        FocusWindow(doc.Handle);
+        if (mode == "documentEsc")
+        {
+            Move(step);
+            CheckUnrelatedEscape();
+            Move(step * 2);
+        }
+        else if (mode == "missEsc")
+        {
+            Move(step);
+            doc.ScrollTo(0);
+            Until(() => Status().Contains("回滚"), "misaligned before Escape");
+            Height(step);
+        }
+        else if (mode == "limitEsc") ScrollPage("limit", step);
+        PressEscape(doc.Handle);
+        Until(() => !Win.IsWindowVisible(bar) && Win.IsWindowVisible(editor), "cancel from document");
+        Pump(250);
+        if (mode == "startEsc")
+        {
+            Until(() => Win.GetForegroundWindow() == editor, "editor regained focus");
+            Send(editor, 0x100, 27, (1 << 30) | 0x10001); // Held key must not cascade.
+            Pump(100);
+            if (!Win.IsWindowVisible(editor)) throw new Exception("Held Escape closed the editor");
+            Key(editor, 27);
+            Until(() => !Win.IsWindowVisible(editor), "second Escape closes editor");
+            Console.WriteLine("verified_second_escape");
+        }
+    }
+
     int ScrollPage(string mode, int step)
     {
         int added = 0;
-        if (mode == "reverse")
+        if (mode == "hover" || mode == "periodic")
+        {
+            doc.ScrollTo(32);
+            Pump(550);
+            Height(0);
+        }
+        else if (doc.IsTable)
+        {
+            int count = mode == "table" ? 26 : 40;
+            int delta = mode == "table" ? 320 : 32;
+            for (int i = 1; i <= count; i++)
+            {
+                added = i * delta;
+                if (mode == "short")
+                {
+                    CheckRegion();
+                    // One wheel notch advances exactly 32 physical pixels.
+                    int center = XY(doc.Left + doc.Width / 2, doc.Top + doc.Height / 2);
+                    if (!Win.PostMessage(doc.Handle, 0x20a, (IntPtr)(-120 << 16), (IntPtr)center))
+                        throw new Exception("Cannot scroll test document");
+                    Height(added);
+                    if (i == 15) Pump(450);
+                }
+                else if (mode == "fast" && i % 3 != 0 && i != count)
+                {
+                    CheckRegion();
+                    doc.ScrollTo(added);
+                    Pump(18);
+                }
+                else Move(added);
+                if (i == 2 && mode == "table") Console.Write("second_px={0} ", crop.Height + added);
+            }
+        }
+        else if (mode == "tiny")
+        {
+            added = 1;
+            Move(added);
+        }
+        else if (mode == "reverse")
         {
             Move(step);
             Move(2 * step);
@@ -371,6 +484,7 @@ sealed class ScrollTest
     void CheckCase(string mode)
     {
         Console.Write(mode + " ");
+        doc.Configure(mode);
         Select(mode == "shortcut");
         if (mode == "guard") CheckAnnotationGuard();
         Start(mode == "icon", mode == "shortcut");
@@ -392,12 +506,24 @@ sealed class ScrollTest
             if (!Win.IsWindowVisible(bar)) throw new Exception("Inactive bar accepted a key");
             FocusWindow(bar);
         }
-        if (mode == "cancel" || mode == "escape" || mode == "display")
+        if (mode == "documentEsc" || mode == "startEsc" || mode == "missEsc" || mode == "limitEsc")
+            DocumentEscape(mode, step);
+        else if (mode == "finishEsc")
+        {
+            Move(step);
+            if (Win.GetForegroundWindow() != bar) throw new Exception("No toolbar focus");
+            Send(Win.GetDlgItem(bar, 1), 0xf5, 0, 0);
+            Key(bar, 27);
+            Until(() => !Win.IsWindowVisible(bar) && Win.IsWindowVisible(editor), "cancel after finish");
+            Pump(250);
+        }
+        else if (mode == "cancel" || mode == "escape" || mode == "display")
         {
             for (int i = 1; i <= 4; i++) Move(i * step);
             if (mode == "display")
             {
                 // Notify only the test control. No system display settings change.
+                added = 4 * step;
                 Send(bar, 0x7e, 32, XY(doc.Width, doc.Height));
                 Until(() => !Win.IsWindowVisible(bar) && Win.IsWindowVisible(editor), "display change");
                 Pump(200);
@@ -428,7 +554,7 @@ sealed class ScrollTest
         bool trim = mode == "trim";
         if (mark) MarkTail(trim, mode == "undo");
         if (mode == "pin" || mode == "markedPin") Pin(added);
-        else
+        else if (mode != "startEsc")
         {
             int tile = mark && mode != "undo" ? (int)Math.Round(12 * Win.GetDpiForWindow(editor) / 96.0) : 0;
             Save(added, mark, trim, tile);

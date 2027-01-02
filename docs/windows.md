@@ -71,7 +71,8 @@ $env:GPUI_FXC_PATH = $fxc.FullName
 
 1. 用 **Ctrl + 1** 框选一个可滚动的正文区域。按 **L** 或点选区工具栏的上下双箭头「长截图」，窄屏默认从「…」展开。先拼接再标注，已有标注需先撤销或删除。单独打开的 PNG 不支持采集。
 2. 编辑器暂时隐藏。将鼠标移入选区，缓慢向下滚动，尽量让前后画面重叠一半。观察控制条的高度变化。若无法对齐，往上回滚一点再试。不要移动窗口或改变缩放比例。
-3. 停稳后点「完成」查看长图，或点「取消」返回原截图。控制条有焦点时回车完成、Esc 取消。完成后按空格、再按 L 或点长截图图标切换全览和细节，滚动查看各段。按 Ctrl + S 保存、Ctrl + C 复制或 P 贴图，输出保留原分辨率。
+3. 停稳后点「完成」查看长图。控制条有焦点时可按回车完成。在控制条或原滚动文档按 Esc 可返回原选区，等待末帧时也可取消。文档须仍位于选区中心并处于前台。切到其他应用后，SnapRust 不接管它的 Esc。
+4. 完成后按空格、L 或点长截图图标切换全览和细节，滚动查看各段。按 Ctrl + S 保存、Ctrl + C 复制或 P 贴图，输出保留原分辨率。
 
 采集中会反复读取选区内可见的内容。请避开浮窗、固定侧栏和动画。选区至少 64 × 96 像素，成图单边最多 16,000 像素，RGBA 数据最多 64 MiB。若控制条与选区重叠且系统无法将它排除，请缩小范围，在选区外留出放置控制条的空间。约 60 秒没有新增内容时会自动停止。
 
@@ -91,10 +92,15 @@ cargo test --locked -p snaprust-core scroll::
 .\scripts\windows\test-scroll.ps1 -Full  # 包括容量上限和约 60 秒无新增内容的超时
 ```
 
+`-Full` 会让测试文档和临时弹窗依次获得焦点，发送 Esc 按下和松开事件。请保持键盘和鼠标空闲。重复表格用例需要足够大的屏幕容纳 1764 × 1148 像素和控制条。用 `-Cases 'documentEsc,startEsc,finishEsc'` 可单独复测焦点和取消。
+
 ## 文字、贴图和识别
 
-- 按 T 后点选输入位置，输入法负责组合和选词。回车确认，Shift + 回车换行，Esc 取消当前段落。输入时按 Ctrl + S 会先提交本段文字。
+- 按 T 后点选输入位置，输入法负责组合和选词。回车确认，Shift + 回车换行，Esc 取消当前段落。输入时按保存快捷键（默认 Ctrl + S，可改为 F8 等）会先提交本段文字。普通字符、输入法组词和文本编辑常用按键优先用于输入。
+- 编辑器或贴图另存时，文件名省略扩展名会自动补上 `.png`，已有同名 PNG 时会先询问是否覆盖。取消后可继续编辑。
 - 按 P 把当前选区和标注直接贴到桌面。拖动可移动，滚轮缩放，Ctrl + 滚轮调透明度，双击或 Ctrl + 0 恢复显示。右键菜单可复制原图或另存 PNG。Esc 只关闭获得焦点的贴图。
+- 再次截图时可以单击选中可见贴图，包括用新版程序单独打开 PNG 生成的贴图。也可以把贴图与其他窗口一起框选。截图按贴图当前的位置、大小、透明度和遮挡关系取像。框选期间按 Ctrl + Alt + H 隐藏或恢复托盘进程管理的贴图时，鼠标下的选区会随之更新。隐藏贴图和框选工具不会进入结果。
+- 从托盘框选识别文字时，按 Esc 或点「取消」可以关闭等待窗口，迟到的识别结果会被丢弃。
 - 按 O 在截图中拖选文字。定位时 Windows 在本机对选区运行 OCR，应用只取坐标。选好后只从高亮条带取文。Ctrl + C 复制所选文字，Ctrl + A 识别整块选区，Esc 返回编辑。右键托盘选择「OCR 识别文字」，框选后直接显示结果。识别优先用已安装的简体中文组件，其次为其他中文或英文组件。
 - 按 I 复制指针所在像素的十六进制色值。按 Q 读取二维码，内容仅作文本展示。按 X 绘制实色遮盖框，与画笔、文字和形状共用同一套 12 色色板。按 V 选中遮盖框可重新选色。按 M 添加马赛克，按 Ctrl + Z 撤销。隐藏重要信息请用实色遮盖，导出前逐处检查。
 - 右键托盘可直接选择「识别二维码」，也可统一隐藏、恢复或关闭贴图。
@@ -180,6 +186,8 @@ cargo test --locked --release -p snaprust --bin snaprust -- --ignored --exact ap
 ```powershell
 $tests = @(
     'platform::windows::pin::tests::native_pin_lifecycle',
+    'platform::windows::pin::tests::cancel_pin_save',
+    'platform::windows::dialogs::ocr_wait::tests::cancel_before_queued_result_and_retry',
     'platform::windows::recognition::tests::synthetic_ocr',
     'platform::windows::dialogs::tests::native_results',
     'platform::windows::text::tests::native_edit',
@@ -197,12 +205,24 @@ foreach ($test in $tests) {
 - [真实文档](../src/app/windows/live.rs) 的 `app::windows::live::measure_live` 每次都会采集整屏，随后按中央选区或整屏处理。使用无敏感内容的全屏文档，关闭通知和浮窗，把该窗口十进制句柄传给单次测试进程的 `SNAPRUST_LIVE_DOCUMENT_HWND`，用 `--ignored --exact` 指定这一项。前台、尺寸与九点窗口检查不能排除所有遮挡。选区 PNG 在临时目录中写入和读回，核对后删除。测试不复制图片或文字。
   - 每轮关闭窗口后检查截图纹理和贴图像素的强引用，以及 GPUI 图形模式。最后一轮结束后留出 20 秒，可按测试进程 ID 采样工作集与专用提交量，参考[实测记录](windows-performance.md#关闭窗口后的内存)。
 
-豆包输入法验证可使用真实按键。分别在验证窗口和第二个编辑器中输入 `nihao`，空格选「你好」，再回车。两项均核对提交内容，编辑器还会逐像素回读临时 PNG。
+贴图复截验证需单独获准采集全屏。测试程序会先用测试图覆盖显示器，打开多张贴图，反向框选、点选并截取全屏，逐像素检查后再保存到临时目录并回读。测试期间请勿切换窗口或遮挡屏幕。
+
+```powershell
+$env:SNAPRUST_TEST_PIN_RECAPTURE = 'fullscreen'
+try {
+    cargo test --locked --release -p snaprust --bin snaprust -- --ignored --exact platform::windows::picker::windows::tests::native_pin_recapture --nocapture --test-threads=1
+} finally {
+    Remove-Item Env:\SNAPRUST_TEST_PIN_RECAPTURE
+}
+```
+
+豆包和微软拼音验证可使用真实按键。按需选择已安装的输入法用例。在验证窗口和第二个编辑器中输入 `nihao`，空格选「你好」，再回车。两项均核对提交内容，编辑器还会逐像素回读临时 PNG。
 
 ```powershell
 $env:SNAPRUST_MANUAL_IME = '1'
 try {
     cargo test --locked --release -p snaprust --bin snaprust -- --ignored --exact platform::windows::text::tests::doubao_ime --nocapture --test-threads=1
+    cargo test --locked --release -p snaprust --bin snaprust -- --ignored --exact platform::windows::text::tests::microsoft_pinyin --nocapture --test-threads=1
     cargo test --locked --release -p snaprust --bin snaprust -- --ignored --exact app::windows::tests::reopen_overlay_after_releasing_gpu --nocapture --test-threads=1
 } finally {
     Remove-Item Env:\SNAPRUST_MANUAL_IME
@@ -217,9 +237,21 @@ try {
 $wix = 'C:\tools\wix\tools'
 .\scripts\check-windows.ps1
 .\scripts\windows\release.ps1 -WixBin $wix
-$exe = '.\target\x86_64-pc-windows-msvc\release\snaprust.exe'
+$out = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).target_directory
+$exe = Join-Path $out 'x86_64-pc-windows-msvc\windows-size\snaprust.exe'
 .\scripts\windows\test-installers.ps1 -WixBin $wix -Executable $exe
-.\scripts\windows\test-package.ps1
+.\scripts\windows\test-package.ps1 -Executable $exe
+```
+
+Windows 发布脚本使用 Cargo 的 `windows-size` 配置，开启跨依赖链接优化。应用、共享核心、PNG 编解码和图形绘制保留速度优化，其余第三方依赖优先减小体积。保留异常展开，使 OCR、贴图导出和窗口回调仍能处理异常。常规 `--release` 和 macOS 打包不使用这套配置。
+
+发布脚本从本次 Cargo 输出读取实际生成的主程序路径，支持自定义 `CARGO_TARGET_DIR`。验收时，快捷键和长截图脚本也传入上面的 `-Executable $exe`，避免测到常规构建。运行前先按各自说明准备测试窗口和授权。
+
+在交互式桌面上依次运行以下两项。保存测试使用临时快捷键和合成 PNG，检查文字输入时保存、覆盖确认、取消和重试。贴图测试需先获准采集测试窗口区域，测试期间保持桌面无遮挡、鼠标和键盘空闲。两项都不读写系统剪贴板。
+
+```powershell
+.\scripts\windows\test-save.ps1 -Executable $exe
+.\scripts\windows\test-pin.ps1 -Executable $exe
 ```
 
 发布脚本读取应用版本，嵌入图标与文件版本，静态链接 MSVC 运行库，并映射源码路径。三个文件都输出到 `dist`。同一版本的 Setup.exe、MSI、Portable.zip 和 macOS DMG 放在同一个 GitHub Release 中。若两端的构建提交不同，在发布说明中分别标明源码链接。保留仓库对 `dist` 和 `target` 的忽略规则。正式安装包仅面向当前用户，并允许同版本覆盖更新，分别对应 WiX 的 ICE91 和 ICE61 提示。

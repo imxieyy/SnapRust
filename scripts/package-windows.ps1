@@ -35,6 +35,13 @@ try {
 
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+# .NET 6+ supports denser Deflate with the same ZIP reader compatibility.
+# Windows PowerShell on .NET Framework still uses Optimal.
+$level = if ([Enum]::IsDefined([IO.Compression.CompressionLevel], 'SmallestSize')) {
+    [IO.Compression.CompressionLevel]::SmallestSize
+} else {
+    [IO.Compression.CompressionLevel]::Optimal
+}
 $dist = Join-Path $root 'dist'
 $directory = [IO.Directory]::CreateDirectory($dist)
 if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unsafe dist directory.' }
@@ -57,7 +64,7 @@ try {
         }
         foreach ($name in $files.Keys) {
             [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                $archive, $files[$name], $name, [IO.Compression.CompressionLevel]::Optimal)
+                $archive, $files[$name], $name, $level)
         }
     } finally {
         $archive.Dispose()

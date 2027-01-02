@@ -3,7 +3,6 @@
 //! subsequent operation. Only the view layer deals with toolbar layout.
 mod actions;
 pub(crate) mod bindings;
-#[cfg(target_os = "macos")]
 mod display;
 mod effects;
 #[cfg(all(test, windows, feature = "visual-test", debug_assertions))]

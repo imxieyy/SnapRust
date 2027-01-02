@@ -36,7 +36,7 @@ thread_local! {
 struct Picker {
     hwnd: HWND,
     monitor: Monitor,
-    windows: Vec<Rect>,
+    windows: RefCell<Vec<Rect>>,
     mask: RefCell<Mask>,
     press: Cell<Option<Press>>,
     frame: Cell<Frame>,
@@ -148,7 +148,7 @@ pub(crate) fn start(monitor: Monitor) -> Result<(), &'static str> {
     ACTIVE.set(Some(Rc::new(Picker {
         hwnd,
         monitor,
-        windows,
+        windows: RefCell::new(windows),
         mask: RefCell::new(mask),
         press: Cell::new(None),
         frame: Cell::new(frame),
@@ -159,6 +159,19 @@ pub(crate) fn start(monitor: Monitor) -> Result<(), &'static str> {
 pub(crate) fn cancel() {
     if let Some(picker) = active() {
         picker.finish(None);
+    }
+}
+
+// Refresh once after the whole group changes. Keep mouse moves free of
+// Win32 enumeration and leave an in-progress drag at its current bounds.
+pub(super) fn pins_changed() {
+    let Some(picker) = active() else { return };
+    let candidates = windows(picker.monitor);
+    let frame = picker.frame.get();
+    let crop = frame.cursor.and_then(|pos| hover(&candidates, pos));
+    picker.windows.replace(candidates);
+    if picker.press.get().is_none() {
+        picker.show(Frame { crop, ..frame });
     }
 }
 
@@ -190,7 +203,7 @@ impl Picker {
 
     fn update(&self, point: MousePoint) -> Option<Rect> {
         let mut press = self.press.get();
-        let crop = point.crop(self.monitor, &self.windows, &mut press);
+        let crop = point.crop(self.monitor, &self.windows.borrow(), &mut press);
         self.press.set(press);
         self.show(Frame {
             crop,

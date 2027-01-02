@@ -79,7 +79,7 @@ impl Drop for Original {
         }
         let mut selected = TF_INPUTPROCESSORPROFILE::default();
         // SAFETY: A second activation is unnecessary when this thread already
-        // had Doubao selected. Do not disturb the IME's open/conversion mode.
+        // had this IME selected. Do not disturb its open/conversion mode.
         let unchanged = unsafe {
             self.manager
                 .GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut selected)
@@ -161,7 +161,7 @@ fn dotest(field: &Field, keys: &ITfKeystrokeMgr) {
     }
     assert!(
         !field.composing.get() && field.content() == "你好",
-        "Doubao did not commit the expected text in EDIT. TSF consumed {consumed}/6 synthetic \
+        "IME did not commit the expected text in EDIT. TSF consumed {consumed}/6 synthetic \
          keydowns, IMM native mode {native:?}. Retry with SNAPRUST_MANUAL_IME=1 and physical keys."
     );
     // SAFETY: Exercise the real Enter handler on the disposable control.
@@ -171,7 +171,7 @@ fn dotest(field: &Field, keys: &ITfKeystrokeMgr) {
     pump(80);
 }
 
-pub(super) fn check() {
+pub(super) fn check(names: &[&str]) {
     // SAFETY: Everything below runs on one STA. Guards are declared before
     // the COM objects they protect. TSF is restricted to this thread only.
     unsafe {
@@ -204,7 +204,7 @@ pub(super) fn check() {
         let target = loop {
             let mut count = 0;
             all.Next(&mut row, &mut count).unwrap();
-            assert_ne!(count, 0, "No enabled Doubao input method found");
+            assert_ne!(count, 0, "No enabled input method matching {names:?}");
             let p = row[0];
             if p.dwProfileType != TF_PROFILETYPE_INPUTPROCESSOR
                 || p.dwFlags & TF_IPP_FLAG_ENABLED == 0
@@ -217,7 +217,7 @@ pub(super) fn check() {
                 continue;
             };
             let name = name.to_string().to_lowercase();
-            if name.contains("豆包") || name.contains("doubao") {
+            if names.iter().any(|&n| name.contains(n)) {
                 break p;
             }
         };
@@ -233,7 +233,7 @@ pub(super) fn check() {
             pump(200);
         }
         if !matches_profile(&prior.profile, &target) {
-            assert!(prior.select(&target), "TSF could not activate Doubao");
+            assert!(prior.select(&target), "TSF could not activate {names:?}");
         }
         let input = host.field(71);
         pump(450);
@@ -241,7 +241,7 @@ pub(super) fn check() {
         assert!(
             matches_profile(&current, &target)
                 && keys.GetForeground().is_ok_and(|id| id == target.clsid),
-            "Doubao is not the active profile for this test thread"
+            "Expected {names:?} on the test thread"
         );
         let view = thread
             .0

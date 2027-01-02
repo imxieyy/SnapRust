@@ -129,4 +129,25 @@ fn synthetic_ocr() {
             .iter()
             .all(|[x, y, w, h]| x + w <= image.width() && y + h <= image.height())
     );
+
+    // Send only the selected row. Neither line may bring along its neighbour.
+    for (i, expected) in lines.iter().enumerate() {
+        let strip = image::imageops::crop_imm(&image, 0, i as u32 * 80, image.width(), 80);
+        let Recognition::Text(text) =
+            recognize_image(&strip.to_image(), RecognitionKind::Text).unwrap()
+        else {
+            panic!("missing selected line")
+        };
+        assert!(similarity(expected, &text) >= 0.65);
+        assert!(!text.contains('\n'));
+    }
+    let blank = RgbaImage::from_pixel(800, 120, Rgba([255; 4]));
+    assert!(matches!(
+        recognize_image(&blank, RecognitionKind::Layout),
+        Ok(Recognition::Layout(boxes)) if boxes.is_empty()
+    ));
+    assert!(matches!(
+        recognize_image(&blank, RecognitionKind::Text),
+        Err(reason) if reason.contains("未识别到文字")
+    ));
 }

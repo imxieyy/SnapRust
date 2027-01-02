@@ -1,7 +1,8 @@
 //! Long captures temporarily lend the desktop to the underlying application.
-//! Only the local toolbar handles keys. The shared editor decides when another
-//! frame is needed and when the operation has finished.
+//! The shared editor decides when another frame is needed and when the
+//! operation has finished. Escape can also cancel from the selected document.
 mod bar;
+mod document;
 mod layout;
 mod region;
 
@@ -11,6 +12,7 @@ use crate::{
     platform::{ScreenId, scroll},
 };
 use bar::Bar;
+use document::Document;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use region::{Region, Worker};
 use std::{
@@ -45,6 +47,9 @@ struct Session {
     token: u64,
     editor: HWND,
     bar: Bar,
+    document: Cell<Option<Document>>,
+    escape_armed: Cell<bool>,
+    document_escape: Cell<bool>,
     region: Region,
     worker: Worker,
     ready: Cell<bool>,
@@ -117,6 +122,9 @@ pub(crate) fn begin(
         token,
         editor,
         bar,
+        document: Cell::new(None),
+        escape_armed: Cell::new(false),
+        document_escape: Cell::new(false),
         region,
         worker,
         ready: Cell::new(false),
@@ -131,7 +139,7 @@ pub(crate) fn update(token: u64, height: u32, status: scroll::Status) {
     if let Some(session) = active().filter(|s| token == s.token && !s.closing.get()) {
         if status == scroll::Status::Finishing {
             session.submitted.set(true);
-            session.bar.lock();
+            session.bar.finishing();
         } else if session.submitted.get() {
             return;
         }
@@ -182,6 +190,7 @@ impl Session {
                 return;
             }
             ShowWindow(self.editor, SW_HIDE);
+            self.document.set(Document::under(self.region));
             ShowWindow(self.bar.hwnd, SW_SHOW);
             if IsWindowVisible(self.editor) != 0
                 || IsWindowVisible(self.bar.hwnd) == 0
@@ -214,13 +223,16 @@ impl Session {
     }
 
     fn action(&self, finish: bool) {
-        if !self.closing.get() && !self.submitted.replace(true) {
-            if finish {
-                scroll::action(self.token, true);
-            } else {
-                self.cancel();
-            }
-            self.bar.lock();
+        if self.closing.get() {
+            return;
+        }
+        if !finish {
+            // Cancel supersedes a pending finish up to the final commit.
+            self.submitted.set(true);
+            self.cancel();
+        } else if !self.submitted.replace(true) {
+            scroll::action(self.token, true);
+            self.bar.finishing();
         }
     }
 
@@ -232,17 +244,22 @@ impl Session {
         }
     }
 
-    fn destroyed(&self) {
-        ACTIVE.set(None);
-        self.cancel();
-        // SAFETY: WM_NCDESTROY runs on the owner thread. Only restore a
-        // surviving editor that still belongs to this operation.
+    fn restore_editor(&self, retry_focus: bool) {
+        // SAFETY: Only the UI thread restores a surviving editor that
+        // still belongs to this operation.
         unsafe {
             if GetPropW(self.editor, OWNER) == self.bar.hwnd {
                 RemovePropW(self.editor, OWNER);
                 if IsWindowVisible(self.editor) == 0 {
                     ShowWindow(self.editor, SW_SHOW);
                     SetForegroundWindow(self.editor);
+                    if retry_focus
+                        && self.document_escape.get()
+                        && GetForegroundWindow() != self.editor
+                        && let Some(document) = self.document.get()
+                    {
+                        document.return_focus(self.editor);
+                    }
                 }
             }
         }
@@ -261,17 +278,42 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             // deferred show or destroy request.
             OPEN if wp == session.token as usize && !session.ready.get() => session.open(),
             RESTORE if wp == session.token as usize && session.closing.get() => {
+                // Finish destroying the toolbar before requesting focus.
+                ACTIVE.set(None);
                 DestroyWindow(hwnd);
+                session.restore_editor(true);
             }
             WM_NCDESTROY => {
-                session.destroyed();
+                ACTIVE.set(None);
+                session.cancel();
+                session.restore_editor(false);
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
             WM_CLOSE => session.action(false),
+            WM_ACTIVATE => {
+                session.escape_armed.set(false);
+                if session.document.get().is_some() {
+                    Document::watch(hwnd, wp as u16 == WA_INACTIVE as u16);
+                }
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            }
+            WM_TIMER if wp == Document::TIMER => {
+                if !session.closing.get()
+                    && session
+                        .document
+                        .get()
+                        .is_some_and(|doc| doc.escape_pressed(&session.escape_armed))
+                {
+                    session.document_escape.set(true);
+                    session.action(false);
+                }
+            }
             WM_DISPLAYCHANGE | WM_DPICHANGED => {
                 // A synchronous system notification can arrive mid-GPUI
-                // update. Revoke capture now, but restore focus via RESTORE.
-                session.cancel();
+                // update. Stop reading immediately, preserving stitched rows.
+                if session.worker.cancel() {
+                    scroll::interrupt(session.token);
+                }
                 end(session.token);
             }
             WM_COMMAND if wp >> 16 == BN_CLICKED as usize => match wp as i32 {

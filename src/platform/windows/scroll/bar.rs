@@ -14,7 +14,10 @@ use windows_sys::{
             DeleteObject, FW_NORMAL, GetSysColorBrush, HFONT,
         },
         System::LibraryLoader::GetModuleHandleW,
-        UI::{Input::KeyboardAndMouse::EnableWindow, WindowsAndMessaging::*},
+        UI::{
+            Input::KeyboardAndMouse::{EnableWindow, SetFocus},
+            WindowsAndMessaging::*,
+        },
     },
     core::w,
 };
@@ -185,11 +188,14 @@ impl Bar {
         }
     }
 
-    pub fn lock(&self) {
-        // SAFETY: Both controls are owned by this live toolbar.
+    pub fn finishing(&self) {
+        // SAFETY: Only the owner thread touches these live controls. A
+        // clicked Finish may hold focus. Keep Cancel and Escape available.
         unsafe {
+            if GetForegroundWindow() == self.hwnd {
+                SetFocus(self.hwnd);
+            }
             EnableWindow(GetDlgItem(self.hwnd, IDOK), 0);
-            EnableWindow(GetDlgItem(self.hwnd, IDCANCEL), 0);
         }
     }
 

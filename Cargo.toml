@@ -56,13 +56,14 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Ole",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
+    "Win32_System_Threading",
 ] }
 
 [dev-dependencies]
 tempfile = "3"
 
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { workspace = true, features = ["Win32_System_StationsAndDesktops", "Win32_Security", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_System_StationsAndDesktops", "Win32_Security"] }
 windows = { version = "0.62.2", features = [
     "Win32_UI_TextServices", "Win32_System_Com", "Win32_UI_Input_KeyboardAndMouse",
 ] }
@@ -75,6 +76,30 @@ debug = 0
 
 [profile.release]
 strip = true
+
+# Used only by the Windows packaging script. Keep unwinding for native
+# callbacks and the OCR and export workers that recover from panics.
+[profile.windows-size]
+inherits = "release"
+lto = true
+codegen-units = 1
+
+# Leave workspace code at release speed. Optimize dependencies for size
+# except for the image, PNG and annotation rendering paths.
+[profile.windows-size.package."*"]
+opt-level = "s"
+
+[profile.windows-size.package.image]
+opt-level = 3
+
+[profile.windows-size.package.png]
+opt-level = 3
+
+[profile.windows-size.package.fdeflate]
+opt-level = 3
+
+[profile.windows-size.package.tiny-skia]
+opt-level = 3
 
 [features]
 visual-test = ["gpui_platform/test-support"]

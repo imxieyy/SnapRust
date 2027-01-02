@@ -185,6 +185,7 @@ struct Host {
     session: SessionId,
     request: ScreenRequest,
     monitor: Option<Monitor>,
+    recovery_pending: bool,
 }
 
 impl Host {
@@ -195,6 +196,11 @@ impl Host {
     fn route(&mut self, session: SessionId, reply: EditorReply, cx: &mut AsyncApp) {
         if self.request.ocr_display(session).is_some() {
             self.request = ScreenRequest::Idle;
+            // An Esc can reach the native window after the worker enqueued
+            // its answer but before the host gets to present it.
+            if !windows::ocr_wait::finish(session) {
+                return;
+            }
             match reply {
                 EditorReply::Recognition(Ok(Recognition::Text(text))) => {
                     windows::show_result(platform::DialogKind::Ocr, &text)
@@ -208,8 +214,8 @@ impl Host {
             let _ = editor.update(cx, |v, w, c| v.receive(session, reply, w, c));
             // A display change can arrive while a file dialog or a save
             // is keeping the editor alive. Recheck on return.
-            if self.monitor.is_some_and(|m| !m.current()) {
-                close_lost(editor, cx);
+            if self.needs_recovery() {
+                self.recover_display(editor, cx);
             }
         }
     }
@@ -232,9 +238,9 @@ impl Host {
             Quit => self.quit(cx),
             DisplaysChanged => {
                 if let Some(editor) = current(cx)
-                    && self.monitor.is_some_and(|m| !m.current())
+                    && self.needs_recovery()
                 {
-                    close_lost(editor, cx);
+                    self.recover_display(editor, cx);
                 }
             }
             Select | Shortcut(_) | Open if !self.prepare_request(cx) => {}
@@ -279,8 +285,8 @@ impl Host {
             return false;
         }
         if let Some(editor) = current(cx) {
-            if self.monitor.is_some_and(|m| !m.current()) {
-                close_lost(editor, cx);
+            if self.needs_recovery() {
+                self.recover_display(editor, cx);
             } else if editor
                 .update(cx, |v, _, _| v.can_close_window())
                 .unwrap_or(false)
@@ -289,7 +295,11 @@ impl Host {
             }
             return false;
         }
+        if let ScreenRequest::StandaloneOcr { session, .. } = self.request {
+            windows::ocr_wait::finish(session);
+        }
         self.monitor = None;
+        self.recovery_pending = false;
         self.request = ScreenRequest::Idle;
         true
     }
@@ -343,7 +353,7 @@ impl Host {
                 return;
             }
             if !monitor.current() || !windows::show_editor(editor, monitor, cx) {
-                close_lost(editor, cx);
+                self.recover_display(editor, cx);
                 return;
             }
             // The editor restores its last valid crop on errors.
@@ -364,6 +374,7 @@ impl Host {
 
     fn can_replace(&self, session: SessionId, monitor: Monitor) -> bool {
         matches!(self.request, ScreenRequest::Idle)
+            && !self.recovery_pending
             && self.session == session
             && self.monitor == Some(monitor)
     }
@@ -374,12 +385,13 @@ impl Host {
         else {
             return;
         };
-        if !monitor.current() {
-            platform::message("目标显示器已改变，请重新截图。");
-            return;
-        }
         self.session += 1;
-        if mode == StartMode::Ocr {
+        let detached = !monitor.current();
+        if !detached && mode == StartMode::Ocr {
+            if !windows::ocr_wait::begin(self.session) {
+                platform::message("无法打开文字识别窗口，请从托盘重试。");
+                return;
+            }
             self.request = ScreenRequest::StandaloneOcr {
                 session: self.session,
                 display: monitor.id,
@@ -392,36 +404,60 @@ impl Host {
             );
             return;
         }
-        let (mode, action) = mode.editor_launch();
-        let Some(editor) = open_editor(cx, options(monitor), shot, self.session, mode).await else {
+        // The screen may disappear between a successful capture and window
+        // creation. Keep the frozen pixels but suppress any automatic action.
+        let (target, mode, action) = if detached {
+            let Some(primary) = Monitor::primary() else {
+                platform::message("没有可用显示器，请连接后重新截图。");
+                return;
+            };
+            (primary, StartMode::Full, None)
+        } else {
+            let (mode, action) = mode.editor_launch();
+            (monitor, mode, action)
+        };
+        let Some(editor) = open_editor(cx, options(target), shot, self.session, mode).await else {
             return;
         };
         protect_export(editor, cx);
         let _ = editor.update(cx, |_, window, _| {
             window.set_window_title("SnapRust · 截图编辑")
         });
-        if !monitor.current() || !windows::show_editor(editor, monitor, cx) {
-            close_lost(editor, cx);
+        if detached || !monitor.current() || !windows::show_editor(editor, monitor, cx) {
+            self.recover_display(editor, cx);
         } else if let Some(action) = action {
             // Native dialogs, pins and scroll controls need a visible owner
             // already positioned on the monitor where the user made the crop.
             let _ = editor.update(cx, |view, window, cx| view.action(action, window, cx));
         }
     }
-}
 
-fn close_lost(editor: WindowHandle<Editor>, cx: &mut AsyncApp) {
-    if editor
-        .update(cx, |v, w, _| {
-            if !v.can_close_window() {
+    fn needs_recovery(&self) -> bool {
+        self.recovery_pending || self.monitor.is_some_and(|m| !m.current())
+    }
+
+    fn recover_display(&mut self, editor: WindowHandle<Editor>, cx: &mut AsyncApp) {
+        // A screen may return with the same identity while the last scroll
+        // frame is processing, or before a placement retry on the next event.
+        self.recovery_pending = true;
+        let ready = editor.update(cx, |view, window, cx| {
+            // The scroll worker owns the last stitched rows. It posts
+            // DisplaysChanged again after installing them in this editor.
+            if view.scrolling() {
                 return false;
             }
-            w.remove_window();
+            view.recover_display(window, cx);
             true
-        })
-        .unwrap_or(false)
-    {
-        platform::message("显示器已断开或尺寸发生变化，请重新截图。");
+        });
+        // Reposition outside the GPUI borrow. The frozen image now has
+        // display ID zero and can never recapture the replacement monitor.
+        if ready.unwrap_or(false)
+            && let Some(primary) = Monitor::primary()
+            && windows::show_editor(editor, primary, cx)
+        {
+            self.monitor = Some(primary);
+            self.recovery_pending = false;
+        }
     }
 }
 
@@ -467,10 +503,7 @@ mod tests {
                 assert!(enable_rendering(cx).await);
                 cx.update(release_rendering);
                 assert!(cx.update(|cx| cx.graphical_environment().is_none()));
-                let mut host = Host {
-                    monitor: Some(monitor),
-                    ..Host::default()
-                };
+                let mut host = Host::default();
                 for mode in MODES {
                     let sample = image::RgbaImage::from_fn(320, 160, |x, y| {
                         image::Rgba([x as u8, y as u8, 140, 255])
@@ -484,6 +517,7 @@ mod tests {
                         windows: Vec::new(),
                         practice: false,
                     };
+                    host.monitor = Some(monitor);
                     host.request = ScreenRequest::Capture(mode);
                     let opened = std::time::Instant::now();
                     host.finish(Some(shot), cx).await;
@@ -565,13 +599,24 @@ mod tests {
                         };
                         assert_eq!(session, host.session);
                         host.route(session, reply, cx);
-                        let expected = editor
-                            .update(cx, |v, _, _| {
-                                v.test_composite(if manual { "你好" } else { "你好 SnapRust" })
-                            })
-                            .unwrap();
+                        let text = if manual { "你好" } else { "你好 SnapRust" };
+                        let expected = editor.update(cx, |v, _, _| v.test_composite(text)).unwrap();
                         assert!(expected.as_ref() != &sample);
                         assert_eq!(expected[(0, 0)], sample[(0, 0)]);
+                        // Simulate a lost negative-origin monitor without
+                        // changing the user's display settings. The actual
+                        // window must reappear and still export the same PNG.
+                        assert!(windows::hide_editor(editor, cx));
+                        host.monitor = Some(Monitor {
+                            origin: [-(monitor.size[0] as i32), 0],
+                            dpi: monitor.dpi + 24,
+                            ..monitor
+                        });
+                        host.command(WindowsCommand::DisplaysChanged, cx).await;
+                        assert_eq!(host.monitor, Monitor::primary());
+                        let recovered =
+                            editor.update(cx, |v, _, _| v.test_composite(text)).unwrap();
+                        assert_eq!(*recovered, *expected);
                         // Stand in only for the native dialog. Exercise the real
                         // editor, worker, reply channel and automatic close.
                         let directory = tempfile::tempdir().unwrap();
@@ -628,8 +673,15 @@ mod tests {
             }
         ));
         assert!(!host.can_replace(3, Monitor { id: 1, ..screen }));
+        let host = Host {
+            recovery_pending: true,
+            ..host
+        };
+        assert!(host.needs_recovery());
+        assert!(!host.can_replace(3, screen));
         assert!(
             !Host {
+                recovery_pending: false,
                 request: ScreenRequest::Capture(StartMode::Full),
                 ..host
             }

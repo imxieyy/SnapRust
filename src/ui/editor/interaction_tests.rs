@@ -47,6 +47,167 @@ fn click(cx: &mut VisualTestContext, name: &'static str) {
 }
 
 #[test]
+fn empty_reselection_and_escape_preserve_the_previous_crop_and_marks() {
+    let (window, mut cx) = editor(800);
+    let crop = [400, 180, 800, 360];
+    window
+        .update(&mut cx, |view, _, cx| {
+            view.crop = Some(crop);
+            view.finish_crop_change();
+            view.sample_cover([40, 40, 120, 60]);
+            cx.notify();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let check = |cx: &mut VisualTestContext| {
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.can_edit());
+                assert_eq!(view.crop, Some(crop));
+                assert_eq!(view.last_valid_crop, crop);
+                assert_eq!(view.annotations.marks().len(), 1);
+                assert_eq!(view.flattened(crop)[(50, 50)].0, [20, 25, 38, 255]);
+            })
+            .unwrap();
+    };
+    let outside = at(50., 70.);
+    for end in [outside, at(50., 210.), at(225., 70.)] {
+        draw(&mut cx, outside, end);
+        check(&mut cx);
+    }
+    cx.simulate_mouse_down(outside, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(at(150., 100.), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::none());
+    check(&mut cx);
+    cx.simulate_keystrokes("r");
+    for start in [at(360., 150.), at(201., 91.), outside] {
+        let end = at(450., 200.);
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_keystrokes("escape");
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        check(&mut cx);
+    }
+    // A half point at 2x is a valid one-pixel selection, even in reverse.
+    draw(&mut cx, at(50.5, 120.), outside);
+    window
+        .update(&mut cx, |view, _, _| {
+            assert_eq!(view.crop, Some([100, 140, 1, 100]));
+        })
+        .unwrap();
+}
+
+#[test]
+fn text_undo_never_falls_through_to_the_cover_underneath() {
+    use crate::events::{DialogResult, EditorReply};
+    let (window, mut cx) = editor(800);
+    cx.simulate_keystrokes("x");
+    draw(&mut cx, at(100., 80.), at(160., 130.));
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(at(270., 90.), Modifiers::none());
+    window
+        .update(&mut cx, |view, window, cx| {
+            assert!(view.pending_text.is_some());
+            for action in [Action::Undo, Action::Redo] {
+                assert!(!view.history_available(window, action == Action::Redo));
+                view.action(action, window, cx);
+                assert_eq!(view.annotations.marks()[0].tool, Tool::Cover);
+            }
+            view.action(Action::Color(0x388aff), window, cx);
+            view.action(Action::Width(5.), window, cx);
+            view.receive(
+                1,
+                EditorReply::Dialog(DialogResult::Annotation("中文\r\n第二行".into())),
+                window,
+                cx,
+            );
+            let text = &view.annotations.marks()[1];
+            assert_eq!(text.text, "中文\n第二行");
+            assert_eq!(text.color, [0x38, 0x8a, 0xff]);
+            assert_eq!(text.width, 10.);
+            view.action(Action::Undo, window, cx);
+            assert_eq!(view.annotations.marks().len(), 1);
+            assert_eq!(view.flattened(view.full())[(210, 170)].0, [20, 25, 38, 255]);
+        })
+        .unwrap();
+}
+
+#[test]
+fn degenerate_shapes_do_not_block_scroll_but_lines_and_dots_count() {
+    let (window, mut cx) = editor(800);
+    let start = at(98., 90.);
+    for tool in [Tool::Cover, Tool::Rectangle, Tool::Ellipse, Tool::Mosaic] {
+        window
+            .update(&mut cx, |view, window, cx| {
+                view.capture.display = 1;
+                view.action(Action::Tool(tool), window, cx);
+            })
+            .unwrap();
+        for end in [at(180., 90.), at(98., 160.)] {
+            draw(&mut cx, start, end);
+            window
+                .update(&mut cx, |view, _, _| {
+                    assert!(!view.annotations.can_undo());
+                    assert_eq!(view.scroll_unavailable(), None);
+                })
+                .unwrap();
+        }
+    }
+    for (tool, end) in [
+        (Tool::Arrow, at(180., 90.)),
+        (Tool::Arrow, at(98., 160.)),
+        (Tool::Brush, start),
+    ] {
+        window
+            .update(&mut cx, |view, window, cx| {
+                view.action(Action::Tool(tool), window, cx);
+            })
+            .unwrap();
+        draw(&mut cx, start, end);
+        window
+            .update(&mut cx, |view, window, cx| {
+                assert_eq!(view.annotations.marks().len(), 1);
+                assert!(view.scroll_unavailable().is_some());
+                view.action(Action::Undo, window, cx);
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn picker_matches_flattened_layers_before_the_next_paint() {
+    let (window, mut cx) = editor(800);
+    window
+        .update(&mut cx, |view, window, cx| {
+            let p = [230, 195];
+            view.pointer = p;
+            view.sample_cover([200, 150, 120, 100]);
+            for tool in [Tool::Mosaic, Tool::Cover] {
+                view.annotations.commit(vec![Mark {
+                    tool,
+                    points: vec![[205., 155.], [250., 212.]],
+                    width: 8.,
+                    color: [0x60, 0x70, 0x80],
+                    text: String::new(),
+                }]);
+            }
+            view.invalidate_selection();
+            for remaining in (0..=3).rev() {
+                view.refresh_preview(window, view.preview.layout);
+                let [r, g, b, _] = view.flattened(view.full())[(p[0], p[1])].0;
+                assert_eq!(view.color_at_pointer(), pixel_hex([r, g, b]));
+                if remaining == 1 {
+                    assert_eq!(view.color_at_pointer(), "#141926");
+                }
+                if remaining > 0 {
+                    view.action(Action::Undo, window, cx);
+                }
+            }
+        })
+        .unwrap();
+}
+
+#[test]
 fn reorder_across_rows_without_activating_a_tool_then_restore() {
     for width in [375, 800] {
         let (window, mut cx) = editor(width);

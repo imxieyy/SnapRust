@@ -12,7 +12,10 @@ use windows_sys::Win32::{
     Foundation::POINT,
     Graphics::{
         Dwm::DwmFlush,
-        Gdi::{GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint},
+        Gdi::{
+            GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY,
+            MONITORINFO, MonitorFromPoint,
+        },
     },
     UI::{
         HiDpi::{
@@ -42,6 +45,13 @@ pub(crate) struct Monitor {
 }
 
 impl Monitor {
+    pub(crate) fn primary() -> Option<Self> {
+        // SAFETY: Windows defines the primary monitor's origin as (0, 0).
+        // The handle is borrowed and validated before any geometry is used.
+        let handle = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
+        Self::from_id(handle as u64)
+    }
+
     pub(crate) fn under_cursor() -> Option<Self> {
         let mut pt = POINT::default();
         // SAFETY: The point lives through both calls. No pixel data is read.
@@ -160,6 +170,11 @@ pub(super) fn picked(monitor: Monitor, crop: Option<Rect>) {
 }
 
 impl FrameRequest {
+    #[cfg(test)]
+    pub(super) fn crop(&self) -> Rect {
+        self.crop
+    }
+
     pub(crate) async fn capture(self, cx: &gpui::AsyncApp) -> Result<Capture, &'static str> {
         let monitor = self.monitor;
         let origin = monitor

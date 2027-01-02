@@ -1,6 +1,7 @@
 //! Short native dialogs run on the event-loop thread, outside GPUI updates.
 //! Windows owns navigation, tab order and Esc. Only explicit copy actions
 //! can transfer result text, and QR contents are always treated as plain text.
+pub(crate) mod ocr_wait;
 mod shortcuts;
 
 use super::{DialogKind, message};
@@ -62,7 +63,7 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-fn show(width: i16, height: i16) {
+fn template(width: i16, height: i16) -> Template {
     let mut dialog = Template {
         header: DLGTEMPLATE {
             style: WS_POPUP
@@ -85,6 +86,11 @@ fn show(width: i16, height: i16) {
     {
         *out = c;
     }
+    dialog
+}
+
+fn show(width: i16, height: i16) {
+    let dialog = template(width, height);
     // SAFETY: Aligned template and its inline font live until the modal loop
     // ends. The active window, if present, belongs to the calling UI thread.
     let outcome = unsafe {

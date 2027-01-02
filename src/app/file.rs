@@ -10,7 +10,7 @@ use gpui::{
     AsyncApp, Bounds, PathPromptOptions, Pixels, Size, TitlebarOptions, WindowBounds, WindowHandle,
     WindowOptions, px, size,
 };
-use snaprust_core::input::open_png;
+use snaprust_core::input::prepare_png;
 use std::path::PathBuf;
 
 // GPUI's D3D11 image atlas rejects textures beyond this dimension.
@@ -25,15 +25,32 @@ pub(super) async fn open(
         Some(path) => path,
         None => choose_file(cx).await?,
     };
-    let decoded = cx
+    // Keep missing files, invalid headers and oversized images on the
+    // cheap error path. The worker keeps the file open across both stages.
+    let input = cx
         .background_executor()
-        // Both PNG decoding and the in-place RGBA to BGRA conversion
-        // run off the UI thread. GPUI uploads the texture on first draw.
-        .spawn(async move { open_png(&path, MAX_TEXTURE_SIDE).map(FrozenFrame::from) })
+        .spawn(async move { prepare_png(&path, MAX_TEXTURE_SIDE) })
         .await;
-    let image = match decoded {
+    let input = match input {
+        Ok(input) => input,
+        Err(reason) => {
+            platform::message(reason);
+            return None;
+        }
+    };
+    let decode = cx
+        .background_executor()
+        .spawn(async move { input.decode().map(FrozenFrame::from) });
+    // Start the device on the UI thread while the worker decodes the PNG.
+    // open_editor reuses it, including when another window is already open.
+    if !super::windows::enable_rendering(cx).await {
+        return None;
+    }
+    let image = match decode.await {
         Ok(image) => image,
         Err(reason) => {
+            // No window will open to trigger the normal close callback.
+            cx.update(super::windows::release_rendering);
             platform::message(reason);
             return None;
         }

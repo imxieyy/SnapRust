@@ -211,6 +211,41 @@ pub(crate) fn recommended(slot: usize) -> &'static str {
         .map_or("", |action| action.definition().suggestion)
 }
 
+// The shortcut recorder and the inline EDIT share the same Windows key map.
+// Read the modifier state from the dispatching thread's message queue only.
+pub(super) fn modifiers() -> [bool; 4] {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+    // SAFETY: Called on the window's UI thread while handling the keystroke.
+    let down = |vk: u16| unsafe { GetKeyState(vk.into()) < 0 };
+    [
+        down(VK_CONTROL),
+        down(VK_MENU),
+        down(VK_SHIFT),
+        down(VK_LWIN) || down(VK_RWIN),
+    ]
+}
+
+pub(super) fn chord(key: u16, modifiers: [bool; 4]) -> Option<String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+    let mut value = modifier_prefix(modifiers);
+    match key {
+        VK_A..=VK_Z | VK_0..=VK_9 => value.push((key as u8).to_ascii_lowercase() as char),
+        VK_F1..=VK_F19 => write!(value, "f{}", key - VK_F1 + 1).ok()?,
+        _ => return None,
+    }
+    Some(value)
+}
+
+fn modifier_prefix(modifiers: [bool; 4]) -> String {
+    let mut chord = String::with_capacity(24);
+    for ((prefix, _), pressed) in keys::MODIFIERS.into_iter().zip(modifiers) {
+        if pressed {
+            chord.push_str(prefix);
+        }
+    }
+    chord
+}
+
 // Input is editable text on Windows. Accept modifiers in the order the user
 // types them, but store and compare only the canonical GPUI chord order.
 fn normalize(input: &str) -> Result<String, &'static str> {
@@ -239,12 +274,7 @@ fn normalize(input: &str) -> Result<String, &'static str> {
         }
         modifiers[index] = true;
     }
-    let mut chord = String::new();
-    for ((prefix, _), pressed) in keys::MODIFIERS.into_iter().zip(modifiers) {
-        if pressed {
-            chord.push_str(prefix);
-        }
-    }
+    let mut chord = modifier_prefix(modifiers);
     chord.push_str(key);
     Ok(chord)
 }

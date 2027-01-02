@@ -9,8 +9,11 @@ using System.Windows.Forms;
 sealed class ScrollDocument : Form
 {
     const int Header = 46, Footer = 34;
-    public readonly Rectangle Crop;
+    public Rectangle Crop { get; private set; }
+    readonly Rectangle standard;
     readonly Bitmap body;
+    Bitmap table;
+    public bool IsTable { get { return table != null; } }
     int offset;
 
     public ScrollDocument(Rectangle monitor)
@@ -18,7 +21,7 @@ sealed class ScrollDocument : Form
         var width = Math.Min(1764, monitor.Width - 120);
         var height = Math.Min(1148, monitor.Height - 260);
         if (width < 800 || height < 420) throw new Exception("Display too small");
-        Crop = new Rectangle((monitor.Width - width) / 2, 60, width, height);
+        standard = Crop = new Rectangle((monitor.Width - width) / 2, 60, width, height);
         StartPosition = FormStartPosition.Manual;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -42,8 +45,57 @@ sealed class ScrollDocument : Form
         }
     }
 
+    // The exact W05/W06 viewports have no fixed chrome. Distinct row numbers
+    // must survive repeated borders, and in the sparse case just one line
+    // of text may remain in the overlap after a step.
+    public void Configure(string mode)
+    {
+        if (table != null) { table.Dispose(); table = null; }
+        Crop = standard;
+        if (mode != "table" && mode != "short" && mode != "separator" &&
+            mode != "striped" && mode != "fast" && mode != "hover" && mode != "periodic") return;
+        bool large = mode == "table";
+        int width = large ? 1764 : 1000;
+        int height = large ? 1148 : 280;
+        if (Width < width + 8 || Height < height + 8)
+            throw new Exception("Display too small for exact " + width + "x" + height + " fixture");
+        Crop = new Rectangle((Width - width) / 2, (Height - height) / 2, width, height);
+        table = new Bitmap(width, large ? 9468 : 1560);
+        using (var g = Graphics.FromImage(table))
+        using (var font = new Font("Segoe UI", 19, GraphicsUnit.Pixel))
+        {
+            g.Clear(Color.White);
+            var rnd = new Random(51);
+            int row = large ? 40 : 32;
+            for (int y = 0; y < table.Height; y += row)
+            {
+                if (mode == "hover" && y != 128) continue;
+                if (mode != "hover" && (y / row) % 2 == 0) g.FillRectangle(Brushes.AliceBlue, 0, y, width, row);
+                if (mode == "periodic") continue;
+                if (large || mode == "separator")
+                {
+                    g.FillRectangle(Brushes.SteelBlue, 0, y, width, 2);
+                    if ((y / row) % 4 == 0)
+                    {
+                        g.DrawString("Section    Description    Quantity", font, Brushes.Navy, 70, y + 3);
+                        continue;
+                    }
+                }
+                if (mode == "striped" && (y / row) % 6 != 3) continue;
+                string text = String.Format("Row {0:000}    {1}    {2}", y / row, rnd.Next(), rnd.Next());
+                g.DrawString(text, font, Brushes.MidnightBlue, 70, y + 3);
+            }
+        }
+    }
+
     void Render(Graphics g, int height, int scroll)
     {
+        if (table != null)
+        {
+            g.DrawImage(table, new Rectangle(0, 0, Crop.Width, height),
+                new Rectangle(0, scroll, Crop.Width, height), GraphicsUnit.Pixel);
+            return;
+        }
         g.FillRectangle(Brushes.Navy, 0, 0, Crop.Width, Header);
         g.FillRectangle(Brushes.Teal, 0, height - Footer, Crop.Width, Footer);
         int rows = height - Header - Footer;
@@ -55,6 +107,12 @@ sealed class ScrollDocument : Form
     {
         e.Graphics.TranslateTransform(Crop.X, Crop.Y);
         Render(e.Graphics, Crop.Height, offset);
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        if (table != null)
+            ScrollTo(Math.Max(0, Math.Min(table.Height - Crop.Height, offset - 32 * e.Delta / 120)));
     }
 
     public void ScrollTo(int pixels)
@@ -136,6 +194,7 @@ sealed class ScrollDocument : Form
 
     protected override void Dispose(bool disposing)
     {
+        if (disposing && table != null) table.Dispose();
         if (disposing && body != null) body.Dispose();
         base.Dispose(disposing);
     }

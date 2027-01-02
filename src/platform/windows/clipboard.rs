@@ -190,7 +190,7 @@ fn publish<const N: usize>(owner: HWND, items: [(u32, Payload); N], version: i64
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use windows_sys::Win32::System::Memory::GlobalSize;
 
@@ -202,6 +202,38 @@ mod tests {
     #[test]
     fn long_capture_keeps_all_rows_in_png_and_dib() {
         check_image_formats(64, 16_000);
+    }
+
+    #[test]
+    #[ignore = "Measure PNG and DIB preparation without opening the system clipboard"]
+    fn prepare_large_images() {
+        for (width, height) in [(1920, 1080), (3840, 2160)] {
+            let image = Picture::new(image::RgbaImage::from_fn(width, height, |x, y| {
+                image::Rgba([x as u8, y as u8, (x + y) as u8, 255])
+            }));
+            let mut samples = Vec::new();
+            for round in 0..=20 {
+                let start = std::time::Instant::now();
+                let Export::Clipboard(data) =
+                    encode(&image, Destination::Clipboard { version: 7 }).unwrap()
+                else {
+                    panic!("missing image formats");
+                };
+                let elapsed = start.elapsed();
+                if round == 0 {
+                    println!("{width}x{height} first {elapsed:?}");
+                } else {
+                    samples.push(elapsed);
+                }
+                check_payload(data, &image);
+            }
+            samples.sort_unstable();
+            println!(
+                "{width}x{height} prepare median {:?}, p95 {:?}",
+                (samples[9] + samples[10]) / 2,
+                samples[18]
+            );
+        }
     }
 
     fn check_image_formats(width: u32, height: u32) {
@@ -218,6 +250,10 @@ mod tests {
             panic!("expected encoded image")
         };
         assert_eq!(prepared.version, 7);
+        check_payload(prepared, &image);
+    }
+
+    pub(in crate::platform::windows) fn check_payload(prepared: Prepared, image: &Picture) {
         for (handle, is_png) in [(prepared.png, true), (prepared.dib, false)] {
             // SAFETY: These movable blocks are owned exclusively by this
             // test. Re-lock after writing and release before the RAII free.
@@ -229,7 +265,7 @@ mod tests {
                 let result = bitmap::matches_output(
                     is_png,
                     std::slice::from_raw_parts(data.cast(), len),
-                    &image,
+                    image,
                 );
                 GlobalUnlock(handle.0);
                 result
